@@ -26,6 +26,7 @@
 - Node 22.21.1 and Wrangler 4.169.1. Twelve automated tests cover weekdays, DST, completion suppression, snoozing, claim concurrency, retries, expiry, authenticated minimal sync, migrations, meals and supplement calculations.
 - A browser test at 390 px verified timeline changes, legacy notes and pairing, partial meals, creatine history, offline startup and queued completion sync. A second browser test verified activity links, custom text escaping, grocery persistence and replenishment.
 - Wrangler dry-run and local D1 migrations passed. In the bundled Workers runtime, test and scheduled payloads decrypted successfully at a mocked endpoint. The scheduler sent a reminder only after opt-in and suppressed a duplicate. The test path preserved cooldown, redirect refusal and expiry cleanup.
+- Production Worker 0.2.0 logged push service HTTP 201 for a test request after release. D1 also confirmed that the device synced its reminder opt-in. The iPhone display of this release's pushes is awaiting owner confirmation.
 
 ## Next steps
 
