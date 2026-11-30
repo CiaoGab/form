@@ -4,7 +4,7 @@
 
 - FORM 1.2 release branch is `feature/form-v1.2`. Production Pages publishes the root of `main`.
 - iPhone foreground test delivery passed on Worker 0.1.1. The owner confirmed the real “Your notifications are working.” banner and push service HTTP 201. That version fixed HTTP 500 by using Workers `fetch` with manual redirects for requests encrypted and signed by `web-push`. Its deployed version was `1e2c797d-c531-4dfb-9f24-213747874480`.
-- FORM 1.2 uses service worker cache `form-v1.2` and targets Worker 0.2.0. Release deployment verification is pending. Closed-app, locked-screen and notification-tap tests on the physical iPhone are pending.
+- FORM 1.2 uses service worker cache `form-v1.2`. Production Worker 0.2.0 is Cloudflare version `cb72be4d-5262-4aa9-8895-0a846eab83a7`, deployed from `01835f3`. Production health and unauthenticated request rejection passed. Closed-app, locked-screen and notification-tap tests on the physical iPhone are pending.
 
 ## Architecture and completed work
 
@@ -16,7 +16,7 @@
 
 ## D1 and reminder behavior
 
-- `0001_device.sql` baselines the existing table using `CREATE TABLE IF NOT EXISTS`. `0002_reminders.sql` adds schedule state and a delivery ledger. Deregistration or a 404/410 push response removes the paired subscription and its schedule. Ledger entries expire after three days.
+- `0001_device.sql` baselines the existing table using `CREATE TABLE IF NOT EXISTS`. `0002_reminders.sql` adds schedule state and a delivery ledger. Both migrations ran in production. A read-only check confirmed the existing registration survived and there were zero schedule or delivery rows immediately after migration. Deregistration or a 404/410 push response removes the paired subscription and its schedule. Ledger entries expire after three days.
 - A minute cron checks the local wall clock in the last synced IANA timezone. Regular reminders use one key per routine date and activity. A repeated fall-back minute uses the same key, and a nonexistent spring-forward minute is skipped. Each run looks back two minutes and considers at most three due reminders. Explicit 15- and 30-minute snoozes have separate delivery keys. The Worker retries a 429 or 5xx once within the due window and leaves ambiguous transport failures claimed to avoid duplicates.
 - Automatic reminders are off for each device until explicitly enabled in Settings. Fitness and nutrition can be toggled separately. Pause stops reminders for 24 hours unless resumed early. Changing a gym window updates pending gym and dinner reminders. A regular reminder already sent remains counted for the day.
 - Offline changes sync when FORM is open and connectivity returns. Until they reach the Worker, the previous schedule still applies. After travel, reopening FORM updates its timezone. Without a selected gym window, lifting days remind the user to choose a window and dinner uses the earlier time.
@@ -29,5 +29,5 @@
 
 ## Next steps
 
-1. Verify production Worker `/health` returns Worker 0.2.0, dependent endpoints reject missing credentials, and production Pages serves the v1.2 service worker. Check D1 migration status and preserved registration using metadata-only queries.
-2. On the installed iPhone app, open Settings and confirm the existing pairing. Send a test push after updating. When ready for automated delivery, enable automatic reminders and assign one incomplete activity a reminder a few minutes ahead. Lock the phone with FORM closed, confirm the alert appears and tap it to verify the correct activity opens. Restore the intended reminder time after testing.
+1. On the installed iPhone app, open Settings and confirm the existing pairing. Send a test push after updating.
+2. When ready for automated delivery, enable automatic reminders and assign one incomplete activity a reminder a few minutes ahead. Wait for **Last synced**, close FORM, lock the phone and check for the alert. Tap it to verify the correct activity opens, then restore the intended reminder time.
