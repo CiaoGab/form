@@ -4,7 +4,7 @@
 
 - FORM 1.2 release branch is `feature/form-v1.2`. Production Pages publishes the root of `main`.
 - iPhone foreground test delivery passed on Worker 0.1.1. The owner confirmed the real “Your notifications are working.” banner and push service HTTP 201. That version fixed HTTP 500 by using Workers `fetch` with manual redirects for requests encrypted and signed by `web-push`. Its deployed version was `1e2c797d-c531-4dfb-9f24-213747874480`.
-- FORM 1.2 uses service worker cache `form-v1.2`. Production Worker 0.2.0 is Cloudflare version `cb72be4d-5262-4aa9-8895-0a846eab83a7`, deployed from `01835f3`. Production health and unauthenticated request rejection passed. Closed-app, locked-screen and notification-tap tests on the physical iPhone are pending.
+- FORM 1.2 was published to GitHub Pages from `948d264`. The production browser smoke test loaded all five meal cards and activated service worker cache `form-v1.2`. Production Worker 0.2.0 is Cloudflare version `cb72be4d-5262-4aa9-8895-0a846eab83a7`, deployed from `01835f3`. Production health and unauthenticated request rejection passed. Closed-app, locked-screen and notification-tap tests on the physical iPhone are pending.
 
 ## Architecture and completed work
 
