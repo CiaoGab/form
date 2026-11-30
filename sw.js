@@ -1,6 +1,61 @@
-const CACHE='form-v1.1';
-self.addEventListener('install',e=>e.waitUntil((async()=>{const c=await caches.open(CACHE);await c.addAll(['./','./index.html','./manifest.json','./icon.png','./notifications.js']);await self.skipWaiting();})()));
-self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const k of await caches.keys())if(k==='form-v1'||(k.startsWith('form-v1.')&&k!==CACHE))await caches.delete(k);await self.clients.claim();})()));
-self.addEventListener('fetch',e=>{if(e.request.method!=='GET'||new URL(e.request.url).origin!==self.location.origin)return;if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(()=>caches.match('./index.html',{cacheName:CACHE})));else e.respondWith(caches.match(e.request,{cacheName:CACHE}).then(r=>r||fetch(e.request)));});
-self.addEventListener('push',e=>{let d={};try{d=e.data?.json()||{};}catch{}e.waitUntil(self.registration.showNotification(d.title||'FORM',{body:d.body||'Time for your routine.',icon:'./icon.png',data:{url:new URL('./',self.registration.scope).href}}));});
-self.addEventListener('notificationclick',e=>{e.notification.close();e.waitUntil((async()=>{const url=self.registration.scope;const clients=await self.clients.matchAll({type:'window',includeUncontrolled:true});for(const c of clients)if(c.url.startsWith(url)){await c.focus();return;}await self.clients.openWindow(url);})());});
+const cacheName = 'form-v1.2';
+const assets = [
+  './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs',
+  './fitness.mjs', './routine.mjs', './nutrition.mjs', './meal-view.mjs', './notifications.mjs',
+  './supplements.mjs', './supplement-view.mjs',
+];
+const activities = ['wake','cardio','mobility','work','lift','steps','sleep','breakfast','smoothie','snack','dinner','dessert'];
+
+self.addEventListener('install', event => event.waitUntil((async () => {
+  const cache = await caches.open(cacheName);
+  await cache.addAll(assets.map(asset => new Request(asset, {cache:'reload'})));
+  await self.skipWaiting();
+})()));
+
+self.addEventListener('activate', event => event.waitUntil((async () => {
+  for (const key of await caches.keys()) {
+    if (key === 'form-v1' || key.startsWith('form-v1.') && key !== cacheName) await caches.delete(key);
+  }
+  await self.clients.claim();
+})()));
+
+self.addEventListener('fetch', event => {
+  if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin) return;
+  if (event.request.mode === 'navigate') {
+    event.respondWith(fetch(event.request).catch(() => caches.match('./index.html', {cacheName})));
+  } else {
+    event.respondWith(caches.match(event.request, {cacheName}).then(response => response || fetch(event.request)));
+  }
+});
+
+self.addEventListener('push', event => {
+  let payload;
+  try { payload = event.data?.json(); } catch {}
+  const url = new URL('./', self.registration.scope);
+  if (activities.includes(payload?.activity) && typeof payload?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.date)) {
+    url.searchParams.set('activity', payload.activity);
+    url.searchParams.set('date', payload.date);
+  }
+  const tag = typeof payload?.tag === 'string' && /^[\w:-]{1,80}$/.test(payload.tag) ? payload.tag : undefined;
+  event.waitUntil(self.registration.showNotification('FORM', {
+    body:typeof payload?.body === 'string' ? payload.body : 'Time for your routine.',
+    icon:'./icon.png', tag, data:{url:url.href},
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const scope = self.registration.scope;
+    const candidate = event.notification.data?.url;
+    const target = typeof candidate === 'string' && candidate.startsWith(scope) ? candidate : scope;
+    const clients = await self.clients.matchAll({type:'window', includeUncontrolled:true});
+    for (const client of clients) {
+      if (!client.url.startsWith(scope)) continue;
+      await client.focus();
+      if (target !== scope) client.postMessage({type:'FORM_ACTIVITY', url:target});
+      return;
+    }
+    await self.clients.openWindow(target);
+  })());
+});
