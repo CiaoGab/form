@@ -2,7 +2,7 @@
 
 ## Release
 
-- FORM 1.3 adds offline workout logging and physical progress to the existing Today, History and Settings navigation. GitHub Pages publishes the root of `main`. The feature branch is `feature/form-v1.3`, and the app shell cache is `form-v1.3`. Production deployment verification is pending.
+- FORM 1.3 was deployed to GitHub Pages from `90eac62` on `main`, with feature branch `feature/form-v1.3`. A production browser loaded the Strength and Body sections and activated app shell cache `form-v1.3`.
 - FORM 1.2 release branch is `feature/form-v1.2`. Production Pages publishes the root of `main`.
 - iPhone foreground test delivery passed on Worker 0.1.1. The owner confirmed the real “Your notifications are working.” banner and push service HTTP 201. That version fixed HTTP 500 by using Workers `fetch` with manual redirects for requests encrypted and signed by `web-push`. Its deployed version was `1e2c797d-c531-4dfb-9f24-213747874480`.
 - FORM 1.2 was published to GitHub Pages from `948d264`. The production browser smoke test loaded all five meal cards and activated service worker cache `form-v1.2`. Production Worker 0.2.0 is Cloudflare version `cb72be4d-5262-4aa9-8895-0a846eab83a7`, deployed from `01835f3`. Production health and unauthenticated request rejection passed. Closed-app, locked-screen and notification-tap tests on the physical iPhone are pending.
@@ -30,6 +30,7 @@
 ## Validation
 
 - FORM 1.3 passed 20 automated tests on Node 22.21.1 and syntax checks. Browser validation at 390 px exercised legacy data, completed and suggested sets, warm-ups, set copying and removal, split equipment history, partial workout sync, weight trends, composition editing, mobility notes, export, offline reload, and the scheduling payload boundary.
+- An in-place browser upgrade from the archived v1.2 service worker preserved a legacy routine, meals and the stored pairing credential. v1.3 reopened Body history offline after the upgrade. The v1.2 nutrition, supplement and reminder-sync browser checks passed again on v1.3.
 - Node 22.21.1 and Wrangler 4.169.1. Twelve automated tests cover weekdays, DST, completion suppression, snoozing, claim concurrency, retries, expiry, authenticated minimal sync, migrations, meals and supplement calculations.
 - A browser test at 390 px verified timeline changes, legacy notes and pairing, partial meals, creatine history, offline startup and queued completion sync. A second browser test verified activity links, custom text escaping, grocery persistence and replenishment.
 - Wrangler dry-run and local D1 migrations passed. In the bundled Workers runtime, test and scheduled payloads decrypted successfully at a mocked endpoint. The scheduler sent a reminder only after opt-in and suppressed a duplicate. The test path preserved cooldown, redirect refusal and expiry cleanup.
