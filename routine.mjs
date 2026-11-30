@@ -6,7 +6,7 @@ export const defaultTimes = {
   wake: '08:45', cardio: '09:00', mobility: '09:20', breakfast: '09:40',
   work: '10:00', gymMidday: '11:15', smoothie: '13:00', snack: '16:30',
   gymEvening: '18:45', dinner: '19:30', lateDinner: '20:30',
-  steps: '21:00', dessert: '22:00', sleep: '23:45', morning:'08:45', review:'21:00',
+  steps: '21:00', dessert: '22:00', sleep: '23:45', morning:'08:45', review:'21:00', fuel:'15:00',
 };
 export const timeLabels = {
   wake: 'Wake up and hydrate', cardio: 'Cardio', mobility: 'Mobility',
@@ -14,10 +14,10 @@ export const timeLabels = {
   smoothie: 'Protein smoothie', snack: 'Afternoon snack',
   gymEvening: 'Evening workout reminder', gymCustom: 'Custom workout reminder', dinner: 'Evening meal',
   steps: 'Evening walk', dessert: 'Yogurt dessert', sleep: 'Wind down', morning:'Morning routine',
-  review:'Review meals and habits', lift:'Weight training',
+  review:'Review meals and habits', lift:'Weight training', fuel:'Hydration',
 };
 export const legacyReminderIds = ['wake', 'cardio', 'mobility', 'work', 'lift', 'steps', 'sleep', ...meals];
-export const reminderIds = [...legacyReminderIds, 'morning', 'review'];
+export const reminderIds = [...legacyReminderIds, 'morning', 'review', 'fuel'];
 export const suggestedReminderIds = ['morning', 'breakfast', 'lift', 'review', 'sleep'];
 export const supplementReminderIds = ['breakfast', 'smoothie', 'snack', 'dinner', 'sleep', 'lift'];
 export const reminderTimeIds = [...Object.keys(defaultTimes), 'gymCustom'];
@@ -53,8 +53,9 @@ export function useSuggestedReminders(settings, mealTimes) {
   return {...settings, simplified:true, activityEnabled};
 }
 
-export function completedReminderIds(tasks, dow) {
+export function completedReminderIds(tasks, dow, hydrationReminder = false) {
   const done = legacyReminderIds.filter(id => tasks?.[id]?.done === true);
+  if (hydrationReminder && tasks?.fuel?.done === true) done.push('fuel');
   const morning = ['wake', ...(dow ? ['cardio'] : []), 'mobility'];
   if (morning.every(id => done.includes(id))) done.push('morning');
   if ([...meals, 'wake', 'mobility', ...(dow ? ['cardio'] : [])].every(id => done.includes(id)) && tasks?.fuel?.done) done.push('review');
@@ -93,6 +94,7 @@ export function remindersFor(date, slot, times = {}, supplementHints = [], custo
     ['snack', at.snack, timeLabels.snack], ['dinner', times.dinner ?? times.lateDinner ?? at.dinner, timeLabels.dinner],
     ['steps', at.steps, timeLabels.steps], ['dessert', at.dessert, timeLabels.dessert],
     ['sleep', at.sleep, timeLabels.sleep], ['morning', at.morning, timeLabels.morning], ['review', at.review, timeLabels.review],
+    ['fuel', at.fuel, timeLabels.fuel],
   ];
   if (dow) reminders.push(['cardio', at.cardio, timeLabels.cardio]);
   if (dow >= 1 && dow <= 5) reminders.push(['work', at.work, timeLabels.work]);
@@ -108,6 +110,6 @@ export function remindersFor(date, slot, times = {}, supplementHints = [], custo
   return reminders.map(([id, time, label, dayOffset = 0]) => {
     const supplementHint = supplementHints.includes(id) && (id !== 'lift' || slot === 'midday');
     return {id, time, dayOffset, label:supplementHint ? `${label}. Check planned supplements in FORM.` : label,
-      group: meals.includes(id) || id === 'review' ? 'nutrition' : 'fitness'};
+      group: meals.includes(id) || id === 'review' || id === 'fuel' ? 'nutrition' : 'fitness'};
   });
 }

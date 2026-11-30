@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {cardioPlan, readCardioSession, weeklyCardioMinutes} from '../cardio.mjs';
+import {defaultHydrationTarget, hydrationAmount, hydrationEntry, hydrationHistoryData, hydrationTotals} from '../hydration.mjs';
 import {addDays, completedReminderIds, enabledReminderIds, meals, remindersFor, reminderTimes, useSuggestedReminders, wallTime} from '../routine.mjs';
 import {cleanSchedule, dueReminders} from '../backend/src/schedule.js';
 import {dinnerOptions, groceryList, nutritionTotals, snapshotMeal} from '../nutrition.mjs';
@@ -45,6 +46,39 @@ test('weekly cardio totals add split sessions and logged Sunday recovery without
     '2026-12-02':{cardioSessions:[{minutes:100}]},
   };
   assert.deepEqual(weeklyCardioMinutes(days,'2026-12-01'),[[monday,27.5],['2026-11-23',32]]);
+});
+
+test('the hydration target uses water and electrolytes, with Coke Zero counted only in total fluids', () => {
+  assert.equal(defaultHydrationTarget,3000);
+  const drinks = [hydrationEntry('water','350'), hydrationEntry('suerox',630), hydrationEntry('electrolyte',420), hydrationEntry('coke',355)];
+  assert.deepEqual(hydrationTotals(drinks),{water:350,electrolytes:1050,coke:355,nonSoda:1400,total:1755});
+  assert.equal(hydrationEntry('unknown',100),null);
+  assert.equal(hydrationAmount(''),null);
+  assert.equal(hydrationAmount('-100'),null);
+  assert.equal(hydrationAmount('3500'),3500);
+});
+
+test('hydration history groups local dates into daily and Monday-based weekly totals', () => {
+  const days = {'2026-11-29':{hydration:[{type:'coke',ml:355}]}, [monday]:{hydration:[{type:'water',ml:500}]},
+    '2026-12-01':{hydration:[{type:'suerox',ml:630}]}, '2026-12-02':{hydration:[{type:'water',ml:250}]}};
+  const {daily,weekly} = hydrationHistoryData(days,'2026-12-01');
+  assert.deepEqual(daily.map(([date,totals]) => [date,totals.total]),[['2026-12-01',630],[monday,500],['2026-11-29',355]]);
+  assert.deepEqual(weekly.map(([date,totals]) => [date,totals.nonSoda,totals.total]),[[monday,1130,1130],['2026-11-23',0,355]]);
+});
+
+test('hydration reminders are independently optional and use the existing completion flag without fluid records', () => {
+  assert.ok(!enabledReminderIds({}).includes('fuel'));
+  assert.ok(!enabledReminderIds({simplified:true}).includes('fuel'));
+  const activities = enabledReminderIds({simplified:true,activityEnabled:{fuel:true}});
+  const day = {slot:'',done:[],snoozes:{},hydration:[{type:'suerox',ml:630}]};
+  const time = Date.parse('2026-11-30T20:20:00Z');
+  const plan = cleanSchedule(state({activities,times:{fuel:'15:20'},days:{[monday]:day}}),time);
+  assert.deepEqual(plan.days[monday],{slot:'',done:[],snoozes:{}});
+  assert.equal(dueReminders(plan,time)[0].id,'fuel');
+  assert.deepEqual(dueReminders({...plan,activities:[]},time),[]);
+  assert.deepEqual(completedReminderIds({fuel:{done:true}},1),[]);
+  plan.days[monday].done = completedReminderIds({fuel:{done:true}},1,true);
+  assert.deepEqual(dueReminders(plan,time),[]);
 });
 
 test('all gym choices keep the work and dinner schedule independent', () => {

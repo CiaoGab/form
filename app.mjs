@@ -10,6 +10,7 @@ import {strengthView, workoutLog} from './training-view.mjs';
 import {measuredNumber} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
 import {cardioHistory, cardioLog, cardioPlan, readCardioSession} from './cardio.mjs';
+import {defaultHydrationTarget, hydrationAmount, hydrationEntry, hydrationHistory, hydrationProgress, hydrationSettings, hydrationTotals, hydrationTracker} from './hydration.mjs';
 
 const storageKey = 'form-v1';
 const app = document.getElementById('app');
@@ -46,6 +47,7 @@ function editDay(date) {
   return result;
 }
 const settings = () => db.reminders;
+const hydrationTarget = () => hydrationAmount(db.hydrationTarget) ?? defaultHydrationTarget;
 function revision() {
   const reminders = settings();
   reminders.timezone = currentZone();
@@ -72,11 +74,12 @@ function schedule() {
   }
   const days = {};
   const now = Date.now();
+  const active = enabledReminderIds(reminders);
   for (let offset = -2; offset <= 14; offset++) {
     const date = addDays(today, offset);
     const entry = day(date);
     const slot = gymSlot(date, entry);
-    const done = completedReminderIds(entry.tasks,weekday(date));
+    const done = completedReminderIds(entry.tasks,weekday(date),active.includes('fuel'));
     const snoozes = Object.fromEntries(Object.entries(entry.snoozes ?? {}).filter(([id, until]) =>
       reminderIds.includes(id) && until > now - 5 * 60000 && until <= now + 35 * 60000));
     const plan = date < today ? entry.supplementPlan : supplementPlan(date);
@@ -89,7 +92,7 @@ function schedule() {
   }
   const {timezone, revision:version, enabled, fitness, nutrition, pauseUntil} = reminders;
   return {timezone, revision:version, enabled, fitness, nutrition,
-    pauseUntil, times:reminderTimes(reminders,db.mealTimes), activities:enabledReminderIds(reminders), days};
+    pauseUntil, times:reminderTimes(reminders,db.mealTimes), activities:active, days};
 }
 const push = notifications({getSchedule:schedule, onRender:render, disableReminders:() => {
   settings().enabled = false;
@@ -179,6 +182,14 @@ function recordDose(entry, key, amount) {
 function pendingDose(entry, key) {
   return quantity(pendingSupplementAmount(entry,key),supplements[key].max);
 }
+
+function addDrink(drink) {
+  const date = selected === today ? localClock().date : selected;
+  (editDay(date).hydration ||= []).push(drink);
+  save();
+  if (date !== selected) resume();
+  else render();
+}
 const routineSections = [
   ['morning','Morning routine',['wake','cardio','mobility']],
   ['first-meal','First meal',['breakfast']],
@@ -228,7 +239,7 @@ function activities(date, cardio) {
   add('steps','Walk',`Optional · ${[4000,5000,6000,7000][w].toLocaleString()} steps`,[
     'Adjust steps for knee tolerance. Take movement breaks every 60–90 minutes at work.',
   ]);
-  add('fuel','Hydration','Daily habit',['Eat regular meals and hydrate throughout the day.']);
+  add('fuel','Hydration','',['Eat regular meals and hydrate throughout the day.']);
   add('sleep','Wind down','Get ready for bed',['End work, set out anything you need for tomorrow and begin winding down.']);
   add('bedtime','Bedtime','End of your routine',['Log bedtime with this evening’s routine, even after midnight.']);
   return items;
@@ -256,13 +267,16 @@ function card(item, entry, scheduled, cardio) {
     && (selected === today || selected === addDays(today,-1) || reminder.dayOffset && selected === addDays(today,1));
   const snoozedUntil = entry.snoozes?.[id];
   const completed = current.completedAt ?? (id === 'lift' ? entry.workout?.finishedAt : null);
+  const fluids = id === 'fuel' ? hydrationTotals(entry.hydration) : null;
+  const status = fluids ? hydrationProgress(fluids,hydrationTarget()) : brief;
   const extra = id === 'lift' ? workoutLog(entry.workout, workoutPlan(selected,week(selected)), strengthHistory(db.days,selected))
     : id === 'wake' ? weighIn(db.body,selected)
-    : id === 'cardio' ? cardioLog(entry.cardioSessions,cardio) : '';
+    : id === 'cardio' ? cardioLog(entry.cardioSessions,cardio)
+    : fluids ? hydrationTracker(entry.hydration,hydrationTarget(),fluids) : '';
   return `<article id="activity-${id}" class="${current.done ? 'done' : ''}">
     <details id="details-${id}"><summary>
       <input type="checkbox" aria-label="Complete ${esc(title)}" data-complete="${id}" ${current.done ? 'checked' : ''}>
-      <div>${id === 'breakfast' || id === 'dinner' ? `<strong>${esc(brief)}</strong>` : `<strong>${esc(title)}</strong><small>${esc(brief)}</small>`}
+      <div>${id === 'breakfast' || id === 'dinner' ? `<strong>${esc(brief)}</strong>` : `<strong>${esc(title)}</strong><small>${esc(status)}</small>`}
         ${supplementStatus(id,entry)}</div>
     </summary>
     ${supplementDetails(id,entry)}${detail}${extra}
@@ -283,6 +297,7 @@ function render() {
   if (view === 'settings') {
     app.innerHTML = `<h1>Settings</h1><label>Program start <input type="date" data-program-start value="${esc(db.start)}"></label>
       ${push.html(settings(), db.mealTimes)}
+      ${hydrationSettings(hydrationTarget())}
       ${supplementSettings(db.supplementSettings)}
       ${grocerySection(today,db,supplementPlan)}${ingredientSettings(db.ingredients,ingredient)}
       <button data-action="export">Export history and notes</button>
@@ -290,7 +305,7 @@ function render() {
   } else if (view === 'history') {
     const dates = Object.keys(db.days).filter(isDate).filter(date => date <= today).sort().reverse();
     app.innerHTML = '<h1>History</h1>' + strengthView(strengthHistory(db.days),strengthSelection)
-      + cardioHistory(db.days,today) + bodyHistory(db.body,today,bodyRange,measurementDates) + (dates.length ? dates.map(date => {
+      + cardioHistory(db.days,today) + hydrationHistory(db.days,today) + bodyHistory(db.body,today,bodyRange,measurementDates) + (dates.length ? dates.map(date => {
       const entry = day(date);
       const count = Object.values(entry.tasks).filter(task => task?.done).length;
       return `<article><button data-date="${date}">${esc(displayDate(date))}</button><p>${count} completed</p></article>`;
@@ -448,6 +463,24 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('button');
   if (!target) return;
   const data = target.dataset;
+  if (data.hydrationType) {
+    const drink = hydrationEntry(data.hydrationType,data.hydrationMl);
+    if (drink) addDrink(drink);
+    return;
+  }
+  if (data.hydrationRemove !== undefined) {
+    const entries = day(selected).hydration;
+    const index = Number(data.hydrationRemove);
+    if (entries?.[index]) {
+      for (let i = index; i < entries.length; i++) {
+        const detail = document.getElementById(`hydration-entry-${i}`);
+        if (detail) detail.open = false;
+      }
+      entries.splice(index,1);
+      save(); render();
+    }
+    return;
+  }
   if (data.confirmSmoothie !== undefined) {
     const entry = editDay(selected);
     for (const key of pendingSmoothieSupplements(entry)) recordDose(entry,key,pendingDose(entry,key));
@@ -568,6 +601,21 @@ const quantity = (value, max = 9999) => Math.min(max, Math.max(0, Number(value) 
 app.addEventListener('submit', event => {
   const form = event.target;
   const data = form.dataset;
+  if (data.hydrationForm !== undefined) {
+    event.preventDefault();
+    const {type,amount} = Object.fromEntries(new FormData(form));
+    const drink = hydrationEntry(type,amount);
+    if (!drink) return;
+    if (data.hydrationForm === 'new') addDrink(drink);
+    else {
+      const entries = day(selected).hydration;
+      const index = Number(data.hydrationForm);
+      if (!entries?.[index]) return;
+      entries[index] = drink;
+      save(); render();
+    }
+    return;
+  }
   if (data.cardioForm !== undefined) {
     event.preventDefault();
     const session = readCardioSession(Object.fromEntries(new FormData(form)));
@@ -622,6 +670,12 @@ app.addEventListener('change', event => {
   const input = event.target;
   const data = input.dataset;
   const value = input.value;
+  if (data.hydrationTarget !== undefined) {
+    const amount = hydrationAmount(value);
+    if (amount === null) input.value = hydrationTarget();
+    else { db.hydrationTarget = amount; save(); }
+    return;
+  }
   if (data.strengthSelect !== undefined) { strengthSelection = value; render(); return; }
   if (data.bodyRange !== undefined) { bodyRange = value; render(); return; }
   if (data.bodyUnit !== undefined && units.includes(value)) {
@@ -691,7 +745,7 @@ app.addEventListener('change', event => {
     const entry = editDay(selected);
     if (id === 'lift') { updateLiftCompletion(entry,input.checked); return; }
     setCompletion(entry,id,input.checked);
-    if (reminderIds.includes(id) || id === 'fuel') syncChange();
+    if (reminderIds.includes(id)) syncChange();
     else save();
     render();
     return;
