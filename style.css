@@ -74,3 +74,21 @@ th:first-child { text-align: left; }
 .grocery-item { display: flex; gap: 10px; align-items: center; min-height: 34px; }
 .grocery-item:has(input:checked) span { text-decoration: line-through; color: #576159; }
 #form-push-status { overflow-wrap: anywhere; }
+.weigh-in { border-top: 1px solid #e7ebe6; }
+.weigh-in .actions { align-items: center; }
+.weigh-in input { width: 6rem; }
+.weigh-in button[data-weigh-step] { min-width: 44px; }
+.exercise-card, .measurement-record { scroll-margin-top: 12px; padding: 5px 0 10px; }
+.exercise-card form, .exercise-card textarea { margin-bottom: 10px; }
+.workout-set { padding: 4px 8px; margin: 9px 0; border: 1px solid #e1e6df; border-radius: 9px; }
+.set-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 8px; }
+.set-fields input { display: block; width: 100%; }
+.set-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.workout-set .actions { margin-top: 0; }
+.measurement-record { border-top: 1px solid #e7ebe6; margin-top: 10px; }
+.record-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.progress-chart { width: 100%; height: auto; color: #576159; }
+.progress-chart text { fill: currentColor; font-size: 11px; }
+.chart-grid { stroke: #e5e9e3; }
+.chart-line { stroke: #32634d; stroke-width: 2; }
+.progress-chart circle { fill: #32634d; }

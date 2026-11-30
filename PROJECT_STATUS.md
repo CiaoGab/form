@@ -2,9 +2,11 @@
 
 ## Release
 
+- FORM 1.3 adds offline workout logging and physical progress to the existing Today, History and Settings navigation. GitHub Pages publishes the root of `main`. The feature branch is `feature/form-v1.3`, and the app shell cache is `form-v1.3`. Production deployment verification is pending.
 - FORM 1.2 release branch is `feature/form-v1.2`. Production Pages publishes the root of `main`.
 - iPhone foreground test delivery passed on Worker 0.1.1. The owner confirmed the real “Your notifications are working.” banner and push service HTTP 201. That version fixed HTTP 500 by using Workers `fetch` with manual redirects for requests encrypted and signed by `web-push`. Its deployed version was `1e2c797d-c531-4dfb-9f24-213747874480`.
 - FORM 1.2 was published to GitHub Pages from `948d264`. The production browser smoke test loaded all five meal cards and activated service worker cache `form-v1.2`. Production Worker 0.2.0 is Cloudflare version `cb72be4d-5262-4aa9-8895-0a846eab83a7`, deployed from `01835f3`. Production health and unauthenticated request rejection passed. Closed-app, locked-screen and notification-tap tests on the physical iPhone are pending.
+- The owner reported that v1.2 is working on the installed iPhone. The v1.3 physical-device check remains pending.
 
 ## Architecture and completed work
 
@@ -12,6 +14,10 @@
 - Nutrition estimates use one ingredient and recipe model. Daily records keep planned portions, consumed fractions, recipe versions, nutrient snapshots and notes. Settings can correct ingredient values and build a copyable, week-based grocery checklist. Cooked recipe quantities are marked, and the list uses no raw-yield assumptions. Breakfast and dinner reference differences are visible where material. For example, the default scramble is about 830 kcal and 73 g protein, and the tacos about 1,040 kcal and 77 g protein. The editable Bravo serving starts at 150 g cooked. Its nutrient values and the chocolate chip label serving weight are still unverified.
 - Supplement choices are in Settings and actual doses live on the relevant activity. Whey uses the supplied verified label and counts once. Actual pre-workout consumption reduces the standalone creatine target, and any already recorded dose remains fixed. Optional supplements stay out of daily completion and use the existing activity reminders. The grocery list includes planned replenishment. The morning omega-3 checkbox starts available and can be disabled.
 - History, personal notes, nutrition and supplement records use the existing `form-v1` localStorage key and export together. The existing `form-notification-token` pairing persists across the update.
+- Workout logs add structured exercise and set records under each routine day. The weekly split, rep ranges, set progression and RIR targets are preserved. Previous working sets are editable suggestions that count only when explicitly completed. Warm-ups and added sets are recorded separately from the prescribed working-set minimum. Finishing early marks the activity done for reminders and records a partial workout. Legacy workout notes remain accessible. Live sessions store start, finish and elapsed time when available.
+- Strength history uses the exercise identity, named machine or setup, and load convention. Label distinct equipment in the exercise setup to track it separately. Pounds and kilograms are comparable within one setup. Working volume for dumbbells or unilateral work is reported per dumbbell or per side. Assistance charts show assistance and bodyweight charts show working reps. Load suggestions require two recent comparable sessions at the intended effort, the upper rep range and explicitly comfortable movement.
+- Weigh-ins live in Wake and Body history. Body weight is stored in kilograms internally and displayed in pounds by default. Body history includes a chart, an optional reference and target, and a seven-calendar-day average with a minimum of two readings. Composition and mobility measurements are optional and dated. A composition entry can be provisional or used as the comparison baseline.
+- The existing JSON export includes the new local records. Reminder sync uses the original activity-completion flags and scheduling preferences. Worker 0.2.0, D1 and device pairing have no v1.3 migration.
 - The Worker uses the existing subscription and signing keys. It authenticates `/key`, `/register`, `/test`, `/sync` and `/deregister`. Sync keeps the device timezone, reminder preferences, gym window, activity completion flags and snooze deadlines only. Logs use fixed stage labels, sanitized diagnostics and push HTTP status. The Worker remains reachable at its workers.dev address with preview URLs disabled.
 
 ## D1 and reminder behavior
@@ -23,6 +29,7 @@
 
 ## Validation
 
+- FORM 1.3 passed 20 automated tests on Node 22.21.1 and syntax checks. Browser validation at 390 px exercised legacy data, completed and suggested sets, warm-ups, set copying and removal, split equipment history, partial workout sync, weight trends, composition editing, mobility notes, export, offline reload, and the scheduling payload boundary.
 - Node 22.21.1 and Wrangler 4.169.1. Twelve automated tests cover weekdays, DST, completion suppression, snoozing, claim concurrency, retries, expiry, authenticated minimal sync, migrations, meals and supplement calculations.
 - A browser test at 390 px verified timeline changes, legacy notes and pairing, partial meals, creatine history, offline startup and queued completion sync. A second browser test verified activity links, custom text escaping, grocery persistence and replenishment.
 - Wrangler dry-run and local D1 migrations passed. In the bundled Workers runtime, test and scheduled payloads decrypted successfully at a mocked endpoint. The scheduler sent a reminder only after opt-in and suppressed a duplicate. The test path preserved cooldown, redirect refusal and expiry cleanup.
@@ -30,5 +37,5 @@
 
 ## Next steps
 
-1. On the installed iPhone app, open Settings and confirm the existing pairing. Send a test push after updating.
-2. When ready for automated delivery, enable automatic reminders and assign one incomplete activity a reminder a few minutes ahead. Wait for **Last synced**, close FORM, lock the phone and check for the alert. Tap it to verify the correct activity opens, then restore the intended reminder time.
+1. After the v1.3 deployment, reopen the installed iPhone app with connectivity. Check the numeric keyboard and set controls in the lifting activity. Log one set and one weigh-in, reopen the app, and confirm the entries in Strength and Body history.
+2. For the outstanding notification check, assign one incomplete activity a reminder a few minutes ahead. Wait for **Last synced**, close FORM, lock the phone and check for the alert. Tap it to verify the correct activity opens, then restore the intended reminder time.

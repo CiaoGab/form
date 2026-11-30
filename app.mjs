@@ -5,6 +5,10 @@ import {esc, grocerySection, groceryText, ingredientSettings, mealDetails, nutri
 import {notifications} from './notifications.mjs';
 import {planSupplements, standaloneCreatine, supplementDefaults, supplementRecord, supplements, supplementValues} from './supplements.mjs';
 import {supplementDetails, supplementSettings} from './supplement-view.mjs';
+import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
+import {strengthView, workoutLog} from './training-view.mjs';
+import {measuredNumber} from './body.mjs';
+import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
 
 const storageKey = 'form-v1';
 const app = document.getElementById('app');
@@ -17,6 +21,9 @@ let {date:today} = localClock();
 let selected = today;
 let view = 'today';
 let ingredient = 'egg';
+let strengthSelection;
+let bodyRange = '30';
+const measurementDates = {};
 let db;
 function load() {
   db = read();
@@ -24,6 +31,7 @@ function load() {
   db.days ||= {};
   db.ingredients ||= {};
   db.mealTimes ||= {};
+  db.body = {unit:'lb', weights:{}, composition:{}, mobility:{}, ...db.body};
   db.supplementSettings = {...supplementDefaults, ...db.supplementSettings};
   db.reminders = {enabled:false, fitness:true, nutrition:true, pauseUntil:0, times:{}, ...db.reminders};
 }
@@ -178,7 +186,6 @@ function timeline(date) {
     const effort = ['4','3–4','3','2–3'][w];
     add('lift',slotTimes[slot || 'evening'],lifts[dow][0],`${sets} · ${effort} RIR${slot ? '' : ' · gym time provisional'}`,[
       'Warm up for 5–7 minutes. Rest 2–3 minutes between compound sets and 60–90 seconds between isolation sets.',
-      ...lifts[dow].slice(1).map(exercise => exercise.replace('|', ' · ' + sets + ' × ') + ' reps'),
       'Keep the range comfortable. Use a neutral grip where listed, and stop or substitute painful movements.',
     ]);
   } else {
@@ -218,13 +225,15 @@ function card(item, entry, next) {
     && settings()[meal ? 'nutrition' : 'fitness'] && (id !== 'work' || Boolean(liftingDays[weekday(selected)] && !gymSlot(selected)))
     && (id !== 'lift' || gymSlot(selected)) && (selected === today || selected === addDays(today,-1));
   const snoozedUntil = entry.snoozes?.[id];
+  const extra = id === 'lift' ? workoutLog(entry.workout, workoutPlan(selected,week(selected)), strengthHistory(db.days,selected))
+    : id === 'wake' ? weighIn(db.body,selected) : '';
   return `<article id="activity-${id}" class="${current.done ? 'done' : ''} ${id === next ? 'next' : ''}">
     <details id="details-${id}"><summary>
       <input type="checkbox" aria-label="Complete ${esc(title)}" data-complete="${id}" ${current.done ? 'checked' : ''}>
       <div><small>${displayTime(at)}${nextDay ? ' · next day' : ''}</small><strong>${esc(title)}</strong><small>${esc(brief)}</small></div>
     </summary>
-    ${detail}${supplementDetails(id,entry)}
-    <label>Notes<textarea data-note="${id}" placeholder="${meal ? 'Meal notes' : 'Weights, energy, substitutions or discomfort'}">${esc(current.note)}</textarea></label>
+    ${detail}${extra}${supplementDetails(id,entry)}
+    <label>${id === 'lift' ? 'Workout notes' : 'Notes'}<textarea data-note="${id}" placeholder="${meal ? 'Meal notes' : 'Energy, substitutions or discomfort'}">${esc(current.note)}</textarea></label>
     ${allowed ? `<div class="actions"><button data-snooze="${id}" data-minutes="15">Snooze 15 min</button><button data-snooze="${id}" data-minutes="30">Snooze 30 min</button></div>
       ${snoozedUntil > Date.now() ? '<small>Reminder snoozed</small>' : ''}` : ''}
     </details></article>`;
@@ -245,10 +254,11 @@ function render() {
       ${supplementSettings(db.supplementSettings)}
       ${grocerySection(today,db,supplementPlan)}${ingredientSettings(db.ingredients,ingredient)}
       <button data-action="export">Export history and notes</button>
-      <p><small>Workout and meal records stay on this device. Export a copy before clearing website data.</small></p>`;
+      <p><small>Workout, meal and measurement records stay on this device. Export a copy before clearing website data.</small></p>`;
   } else if (view === 'history') {
     const dates = Object.keys(db.days).filter(isDate).filter(date => date <= today).sort().reverse();
-    app.innerHTML = '<h1>History</h1>' + (dates.length ? dates.map(date => {
+    app.innerHTML = '<h1>History</h1>' + strengthView(strengthHistory(db.days),strengthSelection)
+      + bodyHistory(db.body,today,bodyRange,measurementDates) + (dates.length ? dates.map(date => {
       const entry = day(date);
       const count = Object.values(entry.tasks).filter(task => task?.done).length;
       return `<article><button data-date="${date}">${esc(displayDate(date))}</button><p>${count} completed</p></article>`;
@@ -291,6 +301,86 @@ function openActivity(id, date) {
     detail.querySelector('summary').focus({preventScroll:true});
   }
 }
+
+function openExercise(index) {
+  const details = document.getElementById('exercise-' + index);
+  if (!details) return;
+  document.getElementById('details-lift').open = true;
+  details.open = true;
+  details.scrollIntoView({block:'start'});
+}
+
+function updateLiftCompletion(entry, done) {
+  (entry.tasks.lift ||= {}).done = done;
+  if (entry.workout) {
+    if (done) {
+      if (!entry.workout.result) finishWorkout(entry.workout,selected === today ? Date.now() : null);
+    } else {
+      delete entry.workout.result;
+      delete entry.workout.finishedAt;
+      delete entry.workout.durationMs;
+    }
+  }
+  if (done && entry.snoozes) delete entry.snoozes.lift;
+  syncChange();
+  render();
+}
+
+function saveWorkout(workout, redraw = true) {
+  if (workout.result) finishWorkout(workout,workout.finishedAt);
+  save();
+  if (redraw) render();
+}
+
+function workoutAction(data) {
+  const entry = editDay(selected);
+  if (data.workoutAction === 'start') {
+    const plan = workoutPlan(selected,week(selected));
+    const last = Object.keys(db.days).filter(date => isDate(date) && date < selected).sort().reverse()
+      .map(date => db.days[date].workout).find(workout => workout?.title === plan.title);
+    entry.workout ||= createWorkout(plan,strengthHistory(db.days,selected),last);
+    if (selected === today && !entry.tasks.lift?.done) entry.workout.startedAt ||= Date.now();
+    if (entry.tasks.lift?.done) finishWorkout(entry.workout,null);
+    saveWorkout(entry.workout);
+    openExercise(0);
+    return;
+  }
+  const workout = entry.workout;
+  if (!workout) return;
+  const index = Number(data.block);
+  const block = workout.blocks[index];
+  switch (data.workoutAction) {
+    case 'finish': updateLiftCompletion(entry,true); return;
+    case 'reopen': updateLiftCompletion(entry,false); return;
+    case 'next': {
+      const next = workout.blocks.findIndex((item,i) => i > index && !item.retired && !item.skipped);
+      if (next >= 0) {
+        document.getElementById('exercise-' + index).open = false;
+        openExercise(next);
+      } else {
+        const finish = document.getElementById('workout-finish');
+        finish?.scrollIntoView({block:'center'});
+        finish?.focus({preventScroll:true});
+      }
+      return;
+    }
+    case 'remove': block.rows.splice(Number(data.row),1); break;
+    case 'copy': {
+      const row = block.rows[Number(data.row)];
+      const previous = block.rows.slice(0,Number(data.row)).findLast(item => row.kind === item.kind);
+      if (previous) Object.assign(row,{load:previous.load,reps:previous.reps,done:false});
+      break;
+    }
+    case 'warm': addWorkoutSet(block,'warm'); break;
+    case 'work': addWorkoutSet(block,'work'); break;
+  }
+  saveWorkout(workout);
+}
+
+function openWeighIn(date) {
+  openActivity('wake',date);
+  document.querySelector('[data-weigh]')?.focus({preventScroll:true});
+}
 function activityLink(url = location.href) {
   const params = new URL(url).searchParams;
   const id = params.get('activity');
@@ -315,6 +405,36 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('button');
   if (!target) return;
   const data = target.dataset;
+  if (data.workoutAction) { workoutAction(data); return; }
+  if (isDate(data.workoutDate)) { openActivity('lift',data.workoutDate); return; }
+  if (isDate(data.weighDate)) { openWeighIn(data.weighDate); return; }
+  if (data.openWeightDate !== undefined) {
+    const date = app.querySelector('[data-pick-weight-date]').value;
+    if (isDate(date)) openWeighIn(date);
+    return;
+  }
+  if (data.weighStep) {
+    const field = target.form.querySelector('[data-weigh]');
+    const amount = measuredNumber(field.value,2200,0.01);
+    if (amount !== null) field.value = round(Math.max(0.01,amount + Number(data.weighStep) * (db.body.unit === 'kg' ? 0.1 : 0.5)),2);
+    else field.focus();
+    return;
+  }
+  if (data.removeWeight !== undefined) { delete db.body.weights[selected]; save(); render(); return; }
+  if (data.editMeasurement) {
+    measurementDates[data.editMeasurement] = data.recordDate;
+    render();
+    const form = app.querySelector(`form[data-measurement="${data.editMeasurement}"]`);
+    form.scrollIntoView({block:'start'});
+    return;
+  }
+  if (data.removeMeasurement) {
+    const kind = data.removeMeasurement;
+    const date = measurementDates[kind] ?? today;
+    delete db.body[kind][date];
+    if (kind === 'composition' && db.body.baselineDate === date) delete db.body.baselineDate;
+    save(); render(); return;
+  }
   if (data.view) { view = data.view; if (view === 'today') selected = today; render(); scrollTo(0,0); }
   if (isDate(data.date)) { view = 'today'; selected = data.date; render(); scrollTo(0,0); }
   if (data.previousBedtime !== undefined) openActivity('bedtime', addDays(today,-1));
@@ -363,6 +483,23 @@ document.addEventListener('click', async event => {
 
 app.addEventListener('input', event => {
   const input = event.target;
+  const data = input.dataset;
+  const workout = day(selected).workout;
+  if (data.setValue && workout) {
+    const row = workout.blocks[Number(data.block)].rows[Number(data.row)];
+    const key = data.setValue;
+    const maximum = key === 'load' ? 10000 : key === 'rir' ? 20 : 1000;
+    const value = measuredNumber(input.value,maximum,key === 'reps' ? 1 : 0);
+    row[key] = key !== 'load' && !Number.isInteger(value) ? null : value;
+    saveWorkout(workout,false);
+    return;
+  }
+  if (workout && (data.exerciseNote !== undefined || data.skipReason !== undefined)) {
+    const block = workout.blocks[Number(data.exerciseNote ?? data.skipReason)];
+    block[data.exerciseNote !== undefined ? 'note' : 'skipReason'] = input.value;
+    save();
+    return;
+  }
   if (input.dataset.note) {
     (editDay(selected).tasks[input.dataset.note] ||= {}).note = input.value;
     save();
@@ -370,16 +507,103 @@ app.addEventListener('input', event => {
 });
 
 const quantity = (value, max = 9999) => Math.min(max, Math.max(0, Number(value) || 0));
+app.addEventListener('submit', event => {
+  const form = event.target;
+  const data = form.dataset;
+  if (data.weighForm !== undefined) {
+    event.preventDefault();
+    const amount = measuredNumber(form.querySelector('[data-weigh]').value,db.body.unit === 'lb' ? 2200 : 1000,0.01);
+    if (amount !== null) { db.body.weights[selected] = toKg(amount,db.body.unit); save(); render(); }
+    return;
+  }
+  if (data.measurement) {
+    event.preventDefault();
+    const kind = data.measurement;
+    const {date,baseline,record} = readMeasurement(form,kind,db.body.unit);
+    if (!isDate(date) || !(Object.keys(record.values).length || record.note || record.shoulderNote || record.thoracicNote)) return;
+    db.body[kind][date] = record;
+    measurementDates[kind] = date;
+    if (kind === 'composition') {
+      if (baseline) db.body.baselineDate = date;
+      else if (db.body.baselineDate === date) delete db.body.baselineDate;
+    }
+    save(); render(); return;
+  }
+  if (data.exerciseForm !== undefined) {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(form));
+    const workout = day(selected).workout;
+    if (!workout || !Object.hasOwn(loads,values.mode) || !units.includes(values.unit)) return;
+    const index = Number(data.exerciseForm);
+    const next = changeExercise(workout,index,values,strengthHistory(db.days,selected));
+    if (next !== index) document.getElementById('exercise-' + index).open = false;
+    saveWorkout(workout); openExercise(next);
+  }
+});
+
 app.addEventListener('change', event => {
   const input = event.target;
   const data = input.dataset;
   const value = input.value;
+  if (data.strengthSelect !== undefined) { strengthSelection = value; render(); return; }
+  if (data.bodyRange !== undefined) { bodyRange = value; render(); return; }
+  if (data.bodyUnit !== undefined && units.includes(value)) {
+    const field = input.form?.querySelector('[data-weigh]');
+    const amount = field && measuredNumber(field.value,2200,0.01);
+    const draft = amount ? fromKg(toKg(amount,db.body.unit),value) : null;
+    db.body.unit = value;
+    save(); render();
+    if (draft !== null) app.querySelector('[data-weigh]').value = round(draft,2);
+    return;
+  }
+  if (data.bodyReference) {
+    const amount = measuredNumber(value,db.body.unit === 'lb' ? 2200 : 1000,0.01);
+    if (amount === null) { if (value !== '') return; delete db.body[data.bodyReference]; }
+    else db.body[data.bodyReference] = toKg(amount,db.body.unit);
+    save(); render(); return;
+  }
+  if (input.name === 'date' && input.form?.dataset.measurement && isDate(value)) {
+    const kind = input.form.dataset.measurement;
+    if (db.body[kind][value]) { measurementDates[kind] = value; render(); }
+    return;
+  }
+  const workout = day(selected).workout;
+  if (data.setDone !== undefined && workout) {
+    const block = workout.blocks[Number(data.block)];
+    const row = block.rows[Number(data.row)];
+    row.done = input.checked;
+    if (input.checked && !isPerformed(row,block.exercise.mode)) {
+      row.done = false;
+      input.checked = false;
+      const field = row.reps > 0 ? 'load' : 'reps';
+      input.closest('.workout-set').querySelector(`[data-set-value="${field}"]`)?.focus();
+      return;
+    }
+    if (row.done && selected === today && !workout.result) workout.startedAt ||= Date.now();
+    saveWorkout(workout); return;
+  }
+  if (data.setValue && workout) {
+    const block = workout.blocks[Number(data.block)];
+    const row = block.rows[Number(data.row)];
+    if (row.done && !isPerformed(row,block.exercise.mode)) row.done = false;
+    saveWorkout(workout,false);
+    const checkbox = input.closest('.workout-set').querySelector('[data-set-done]');
+    checkbox.checked = row.done;
+    return;
+  }
+  if (workout && (data.exerciseComfort !== undefined || data.exerciseSkipped !== undefined)) {
+    const block = workout.blocks[Number(data.exerciseComfort ?? data.exerciseSkipped)];
+    if (data.exerciseComfort !== undefined) block.comfort = value;
+    else block.skipped = input.checked;
+    saveWorkout(workout); return;
+  }
   if (data.datePicker !== undefined && isDate(value)) { selected = value; render(); return; }
   if (data.programStart !== undefined && isDate(value)) { db.start = value; save(); render(); return; }
   if (data.complete) {
     const id = data.complete;
     if (meals.includes(id)) { consumed(id, input.checked ? 100 : 0); return; }
     const entry = editDay(selected);
+    if (id === 'lift') { updateLiftCompletion(entry,input.checked); return; }
     (entry.tasks[id] ||= {}).done = input.checked;
     if (input.checked && entry.snoozes) delete entry.snoozes[id];
     if (reminderIds.includes(id)) syncChange();

@@ -1,8 +1,9 @@
-const cacheName = 'form-v1.2';
+const cacheName = 'form-v1.3';
 const assets = [
   './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs',
   './fitness.mjs', './routine.mjs', './nutrition.mjs', './meal-view.mjs', './notifications.mjs',
   './supplements.mjs', './supplement-view.mjs',
+  './training.mjs', './training-view.mjs', './body.mjs', './body-view.mjs', './chart.mjs',
 ];
 const activities = ['wake','cardio','mobility','work','lift','steps','sleep','breakfast','smoothie','snack','dinner','dessert'];
 
