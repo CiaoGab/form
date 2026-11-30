@@ -1,4 +1,4 @@
-import {currentZone, defaultTimes, timeLabels} from './routine.mjs';
+import {currentZone, defaultTimes, enabledReminderIds, reminderIds, reminderTimes, suggestedReminderIds, timeLabels} from './routine.mjs';
 
 const api = 'https://form-notifications.ciaogab.workers.dev';
 const tokenKey = 'form-notification-token';
@@ -148,23 +148,38 @@ export function notifications({getSchedule, onRender, disableReminders}) {
 
   function html(settings, mealTimes) {
     const connected = token() && !disconnected;
-    return `<article><h2>Notifications</h2><p id="form-push-status" role="status"></p>${connected ? `
-      <p><small id="form-sync-status"></small></p>
+    const times = reminderTimes(settings,mealTimes);
+    const enabled = enabledReminderIds(settings);
+    const time = (key, label = timeLabels[key]) => `<label class="field"><span>${label}</span>
+      <input type="time" data-time="${key}" value="${times[key] ?? defaultTimes[key] ?? ''}"></label>`;
+    const row = id => `<div class="reminder-row"><label class="grocery-item"><input type="checkbox"
+      data-reminder-activity="${id}" ${enabled.includes(id) ? 'checked' : ''}>${timeLabels[id]}</label>
+      ${id === 'lift' ? `<details id="workout-reminder-times"><summary>Workout reminder times</summary>
+        <p><small>Defaults to 15 minutes before the training time you select in Today.</small></p>
+        ${['gymMidday','gymEvening','gymCustom'].map(key => time(key)).join('')}</details>` : time(id,`${timeLabels[id]} time`)}</div>`;
+    return `<article><h2>Notifications</h2><p id="form-push-status" role="status"></p>
+      ${connected ? '<p><small id="form-sync-status"></small></p>' : ''}
       <label class="grocery-item"><input type="checkbox" data-reminder="enabled" ${settings.enabled?'checked':''}> Enable automatic reminders</label>
-      <label class="grocery-item"><input type="checkbox" data-reminder="fitness" ${settings.fitness?'checked':''}> Fitness reminders</label>
-      <label class="grocery-item"><input type="checkbox" data-reminder="nutrition" ${settings.nutrition?'checked':''}> Nutrition reminders</label>
-      <div class="actions"><button data-action="test">Send test notification</button>
-      ${settings.pauseUntil > Date.now() ? '<button data-action="resume">Resume reminders</button>'
-        : '<button data-action="pause">Pause for 24 hours</button>'}</div>
-      <details id="reminder-options"><summary>Reminder times and device</summary>
-        <p><small>Clear a time to use its default. Meal reminders follow meal times until overridden here.</small></p>
-        ${Object.entries(defaultTimes).map(([key, time]) => `<label class="field">${timeLabels[key]}
-          <input type="time" data-time="${key}" value="${settings.times[key] ?? mealTimes[key] ?? time}"></label>`).join('')}
-        <button data-action="deregister">Disable and deregister</button>
-      </details>` : `
-      <label>Device pairing token<input id="form-token" type="password" autocomplete="off" placeholder="${token() ? 'Saved token' : 'Pairing token'}"></label>
-      <button data-action="pair">${token() ? 'Reconnect notifications' : 'Connect notifications'}</button>
-      ${token() ? '<button data-action="deregister">Deregister device</button>' : ''}`}
+      <details id="reminder-options"><summary>Reminder times and options</summary>
+        ${settings.simplified ? '<button data-action="original-reminders">Use original reminder defaults</button>'
+          : '<button data-action="suggest-reminders">Use suggested reminder defaults</button>'}
+        <p><small>Custom times and switches carry over when you change defaults. Clear a time to restore its default.</small></p>
+        ${suggestedReminderIds.map(row).join('')}
+        <details id="individual-reminders"><summary>Individual activities and groups</summary>
+          ${reminderIds.filter(id => !suggestedReminderIds.includes(id)).map(row).join('')}
+          <label class="grocery-item"><input type="checkbox" data-reminder="fitness" ${settings.fitness?'checked':''}> Fitness reminders</label>
+          <label class="grocery-item"><input type="checkbox" data-reminder="nutrition" ${settings.nutrition?'checked':''}> Nutrition reminders</label>
+        </details>
+      </details>
+      <details id="notification-device"><summary>Notification device</summary>
+        ${connected ? `<div class="actions"><button data-action="test">Send test notification</button>
+          ${settings.pauseUntil > Date.now() ? '<button data-action="resume">Resume reminders</button>'
+            : '<button data-action="pause">Pause for 24 hours</button>'}</div>
+          <button data-action="deregister">Disable and deregister</button>` : `
+          <label>Device pairing token<input id="form-token" type="password" autocomplete="off" placeholder="${token() ? 'Saved token' : 'Pairing token'}"></label>
+          <button data-action="pair">${token() ? 'Reconnect notifications' : 'Connect notifications'}</button>
+          ${token() ? '<button data-action="deregister">Deregister device</button>' : ''}`}
+      </details>
     </article>`;
   }
 

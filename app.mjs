@@ -1,10 +1,10 @@
 import {lifts, mobility} from './fitness.mjs';
-import {addDays, currentZone, defaultTimes, isDate, isTime, liftingDays, meals, monday, reminderIds, slotTimes, timeLabels, wallTime, weekday} from './routine.mjs';
+import {addDays, completedReminderIds, currentZone, enabledReminderIds, gymSlots, isDate, isTime, liftingDays, meals, monday, reminderIds, remindersFor, reminderTimeIds, reminderTimes, timeLabels, useSuggestedReminders, wallTime, weekday} from './routine.mjs';
 import {snapshotMeal, ingredients, ingredientValue, dinnerOptions, nutrients} from './nutrition.mjs';
 import {esc, grocerySection, groceryText, ingredientSettings, mealDetails, nutritionSummary} from './meal-view.mjs';
 import {notifications} from './notifications.mjs';
-import {planSupplements, standaloneCreatine, supplementDefaults, supplementRecord, supplements, supplementValues} from './supplements.mjs';
-import {supplementDetails, supplementSettings} from './supplement-view.mjs';
+import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements, planSupplements, supplementDefaults, supplementRecord, supplements, supplementTarget, supplementValues} from './supplements.mjs';
+import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
 import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
 import {strengthView, workoutLog} from './training-view.mjs';
 import {measuredNumber} from './body.mjs';
@@ -27,13 +27,14 @@ const measurementDates = {};
 let db;
 function load() {
   db = read();
+  const existing = Boolean(db.start || db.reminders || db.mealTimes || localStorage.getItem('form-notification-token'));
   db.start ||= today;
   db.days ||= {};
   db.ingredients ||= {};
   db.mealTimes ||= {};
   db.body = {unit:'lb', weights:{}, composition:{}, mobility:{}, ...db.body};
   db.supplementSettings = {...supplementDefaults, ...db.supplementSettings};
-  db.reminders = {enabled:false, fitness:true, nutrition:true, pauseUntil:0, times:{}, ...db.reminders};
+  db.reminders = {enabled:false, fitness:true, nutrition:true, pauseUntil:0, times:{}, simplified:!existing, ...db.reminders};
 }
 load();
 const save = () => localStorage.setItem(storageKey, JSON.stringify(db));
@@ -55,30 +56,39 @@ function syncChange() {
   void push.synchronize();
 }
 function gymSlot(date, entry = day(date)) {
-  if (Object.hasOwn(slotTimes, entry.gymSlot)) return entry.gymSlot;
+  if (typeof entry.gymSlot === 'string' && Object.hasOwn(gymSlots,entry.gymSlot)) return entry.gymSlot;
   if (entry.slot === '11:30') return 'midday';
   if (entry.slot === '19:00' && (date < today || entry.tasks?.lift?.done)) return 'evening';
   return '';
 }
 function schedule() {
   const reminders = settings();
-  if (!reminders.revision || reminders.timezone !== currentZone()) {
+  if (!reminders.revision || reminders.timezone !== currentZone() || reminders.hintScheduleDate !== today || !reminders.flexibleRoutine) {
+    reminders.hintScheduleDate = today;
+    reminders.flexibleRoutine = true;
     revision();
     save();
   }
   const days = {};
   const now = Date.now();
-  for (const [date, entry] of Object.entries(db.days)) {
-    if (!isDate(date) || date < addDays(today, -2) || date > addDays(today, 14)) continue;
+  for (let offset = -2; offset <= 14; offset++) {
+    const date = addDays(today, offset);
+    const entry = day(date);
     const slot = gymSlot(date, entry);
-    const done = reminderIds.filter(id => entry.tasks?.[id]?.done === true);
+    const done = completedReminderIds(entry.tasks,weekday(date));
     const snoozes = Object.fromEntries(Object.entries(entry.snoozes ?? {}).filter(([id, until]) =>
       reminderIds.includes(id) && until > now - 5 * 60000 && until <= now + 35 * 60000));
-    if (slot || done.length || Object.keys(snoozes).length) days[date] = {slot, done, snoozes};
+    const plan = date < today ? entry.supplementPlan : supplementPlan(date);
+    const supplementHints = [...new Set(pendingSupplements({...entry, supplementPlan:plan}).map(([, def]) => def.activity))];
+    if (slot || done.length || Object.keys(snoozes).length || supplementHints.length) {
+      days[date] = {slot, done, snoozes,
+        ...(slot === 'custom' && isTime(entry.gymTime) ? {gymTime:entry.gymTime} : {}),
+        ...(supplementHints.length ? {supplementHints} : {})};
+    }
   }
-  const {timezone, revision:version, enabled, fitness, nutrition, pauseUntil, times} = reminders;
+  const {timezone, revision:version, enabled, fitness, nutrition, pauseUntil} = reminders;
   return {timezone, revision:version, enabled, fitness, nutrition,
-    pauseUntil, times:Object.fromEntries(Object.entries({...db.mealTimes,...times}).filter(([id, value]) => Object.hasOwn(defaultTimes, id) && isTime(value))), days};
+    pauseUntil, times:reminderTimes(reminders,db.mealTimes), activities:enabledReminderIds(reminders), days};
 }
 const push = notifications({getSchedule:schedule, onRender:render, disableReminders:() => {
   settings().enabled = false;
@@ -107,17 +117,20 @@ function updateMeal(date, id) {
   state.snapshot = snapshotMeal(id, date, state, entry.meals.smoothie, db.ingredients);
   save();
 }
+function setCompletion(entry, id, done) {
+  const task = entry.tasks[id] ||= {};
+  if (done && !task.done) task.completedAt = Date.now();
+  if (!done) delete task.completedAt;
+  task.done = done;
+  if (done && entry.snoozes) delete entry.snoozes[id];
+}
 function consumed(id, amount) {
   const state = mealState(selected, id);
+  if (id === 'smoothie' && !state.snapshot.fraction) state.explicitWhey = true;
   state.fraction = amount;
   state.snapshot.fraction = amount;
   const entry = editDay(selected);
-  (entry.tasks[id] ||= {}).done = amount > 0;
-  if (id === 'smoothie' && (!entry.supplements?.whey || entry.supplements.whey.automatic)) {
-    const whey = state.snapshot.rows.find(row => row.key === 'whey');
-    if (whey || entry.supplements?.whey) recordDose('whey', (whey?.amount ?? 0) * amount / 100, true);
-  }
-  if (amount && entry.snoozes) delete entry.snoozes[id];
+  setCompletion(entry,id,amount > 0);
   syncChange();
   render();
 }
@@ -130,8 +143,9 @@ function supplementPlan(date) {
   if (date < today && entry.supplementPlan) return entry.supplementPlan;
   const slot = liftingDays[weekday(date)] ? gymSlot(date,entry) : '';
   const plan = planSupplements(db.supplementSettings,week(date),slot);
-  if (plan.whey && entry.meals?.smoothie?.snapshot) {
-    plan.whey = entry.meals.smoothie.snapshot.rows.find(row => row.key === 'whey')?.amount ?? 0;
+  const smoothie = entry.meals?.smoothie;
+  if (plan.whey && smoothie) {
+    plan.whey = smoothie.amounts?.whey ?? smoothie.snapshot?.rows.find(row => row.key === 'whey')?.amount ?? plan.whey;
   }
   return plan;
 }
@@ -145,94 +159,110 @@ function captureSupplementPlan(date) {
     .map(([key, amount]) => supplementValues(key,amount)).filter(Boolean);
   save();
 }
-function recordDose(key, amount, automatic = false) {
-  const entry = editDay(selected);
+function recordDose(entry, key, amount) {
   const existing = entry.supplements?.[key];
   const whey = key === 'whey' ? entry.meals?.smoothie?.snapshot?.rows.find(row => row.key === 'whey') : null;
   const wheyValues = key === 'whey' ? Object.fromEntries(nutrients.map(n => [n, whey
     ? whey.values[n] === null ? null : whey.values[n] / whey.amount
     : ingredientValue('whey',n,db.ingredients)])) : undefined;
-  const record = supplementRecord(key, amount, {automatic,wheyValues});
+  const record = supplementRecord(key, amount, {wheyValues});
   if (selected < today && existing?.amount && existing.values && record.values) {
     record.values = Object.fromEntries(nutrients.map(n => [n, {...existing.values[n], known:existing.values[n].known * amount / existing.amount}]));
   }
   (entry.supplements ||= {})[key] = record;
-  if (key === 'pre' && !entry.supplements.creatine?.done && entry.supplementDraft) delete entry.supplementDraft.creatine;
-  save();
+  if (key === 'pre' && amount !== (existing?.amount ?? 0) && !entry.supplements.creatine?.done && entry.supplementDraft) {
+    delete entry.supplementDraft.creatine;
+  }
 }
-function timeline(date) {
+
+function pendingDose(entry, key) {
+  return quantity(pendingSupplementAmount(entry,key),supplements[key].max);
+}
+const routineSections = [
+  ['morning','Morning routine',['wake','cardio','mobility']],
+  ['first-meal','First meal',['breakfast']],
+  ['during-day','During the day',['work','smoothie','snack','fuel']],
+  ['training','Weight training',['lift','recovery']],
+  ['evening-meal','Evening meal',['dinner']],
+  ['evening','Evening routine',['dessert','steps','sleep','bedtime']],
+];
+
+function activities(date) {
   const entry = day(date);
-  const slot = gymSlot(date, entry);
   const dow = weekday(date);
   const w = week(date) - 1;
-  const time = {...defaultTimes, ...db.mealTimes};
-  const list = [];
-  function add(id, at, title, brief, steps = [], nextDay = false) { list.push({id, at, title, brief, steps, nextDay}); }
-  add('wake',time.wake,'Wake up and hydrate','Water and daylight',['Drink water, get some daylight and get ready to move.']);
-  if (dow || entry.tasks.cardio) add('cardio',time.cardio,'Morning cardio',`${['10','15','15–20','20'][w]} min`,[
+  const items = {};
+  function add(id, title, brief, steps = []) { items[id] = {id, title, brief, steps}; }
+  add('wake','Wake up and hydrate','Water, daylight and body weight',['Drink water, get some daylight and get ready to move.']);
+  if (dow || entry.tasks.cardio) add('cardio','Cardio',`${['10','15','15–20','20'][w]} min`,[
     'Easy bike or walk at a conversational pace. Keep lower-body days easy.', 'Sunday cardio is optional.',
   ]);
-  add('mobility',time.mobility,'Mobility',`${w ? 20 : 15} min`,[
+  add('mobility','Mobility',`${w ? 20 : 15} min`,[
     ...(w ? [] : ['Use the shorter end of each block in week 1.']), ...mobility,
   ]);
   if ((dow >= 1 && dow <= 5) || entry.tasks.work) {
-    add('work',time.work,'Start work',lifts[dow] ? 'Select your gym window' : 'Workday',[
+    add('work','Start work','Workday',[
       'Get set up for work. Take easy movement breaks during the day.',
-      ...(lifts[dow] ? ['Choose midday or evening above to set the gym and dinner reminders.'] : []),
     ]);
   }
   if (liftingDays[dow]) {
     const sets = ['2 sets','2 sets','2–3 sets','3 sets'][w];
     const effort = ['4','3–4','3','2–3'][w];
-    add('lift',slotTimes[slot || 'evening'],lifts[dow][0],`${sets} · ${effort} RIR${slot ? '' : ' · gym time provisional'}`,[
+    add('lift',lifts[dow][0],`${sets} · ${effort} RIR`,[
       'Warm up for 5–7 minutes. Rest 2–3 minutes between compound sets and 60–90 seconds between isolation sets.',
       'Keep the range comfortable. Use a neutral grip where listed, and stop or substitute painful movements.',
     ]);
   } else {
-    add('recovery','17:00',dow === 0 ? 'Rest' : 'Active recovery',dow === 0 ? 'Gentle mobility' : 'Easy movement',[
-      'Do the scheduled mobility or take an easy walk as tolerated.',
+    add('recovery',dow === 0 ? 'Rest' : 'Active recovery',dow === 0 ? 'Gentle mobility' : 'Easy movement',[
+      'Do your mobility routine or take an easy walk as tolerated.',
     ]);
   }
   for (const id of meals) {
     const snapshot = entry.meals?.[id]?.snapshot;
-    if (snapshot) add(id, id === 'dinner' && slot === 'evening' && lifts[dow] ? time.lateDinner : time[id],
-      timeLabels[id], snapshot.name === timeLabels[id] ? 'Recipe and portions' : snapshot.name);
+    if (snapshot || entry.tasks[id]) add(id,timeLabels[id],
+      !snapshot || id === 'smoothie' || snapshot.name === timeLabels[id] ? 'Recipe and portions' : snapshot.name);
   }
-  add('steps',time.steps,'Evening walk',`Daily movement · ${[4000,5000,6000,7000][w].toLocaleString()} steps`,[
+  add('steps','Walk',`Optional · ${[4000,5000,6000,7000][w].toLocaleString()} steps`,[
     'Adjust steps for knee tolerance. Take movement breaks every 60–90 minutes at work.',
   ]);
-  add('fuel',time.steps,'Eat and hydrate adequately','Daily habit',['Eat regular meals and hydrate throughout the day.']);
-  add('sleep',time.sleep,'Wind down','Get ready for bed',['End work, set out anything you need for tomorrow and begin winding down.']);
-  add('bedtime','00:30','Target bedtime','Next calendar day',['Aim for lights out at 12:30 AM. This belongs to the previous evening routine.'],true);
-  return list.sort((a,b) => Number(a.nextDay) - Number(b.nextDay) || a.at.localeCompare(b.at));
+  add('fuel','Hydration','Daily habit',['Eat regular meals and hydrate throughout the day.']);
+  add('sleep','Wind down','Get ready for bed',['End work, set out anything you need for tomorrow and begin winding down.']);
+  add('bedtime','Bedtime','End of your routine',['Log bedtime with this evening’s routine, even after midnight.']);
+  return items;
 }
 
-function displayTime(time) {
-  const [hour, minute] = time.split(':').map(Number);
-  return `${hour % 12 || 12}:${String(minute).padStart(2,'0')} ${hour < 12 ? 'AM' : 'PM'}`;
+function trainingTime(date, entry) {
+  const slot = gymSlot(date,entry);
+  return `<div class="training-time"><label class="field"><span>Training time</span><select data-gym-slot>
+    ${Object.entries(gymSlots).map(([value,label]) => `<option value="${value}" ${value === slot ? 'selected' : ''}>${label}</option>`).join('')}
+    </select></label>${slot === 'custom' ? `<label class="field"><span>Custom training time</span>
+    <input type="time" data-gym-time value="${isTime(entry.gymTime) ? entry.gymTime : ''}"></label>` : ''}</div>`;
 }
 const displayDate = date => new Intl.DateTimeFormat(undefined, {
   dateStyle:'full', timeZone:'UTC',
 }).format(new Date(date + 'T12:00:00Z'));
 
-function card(item, entry, next) {
-  const {id, at, title, brief, steps, nextDay} = item;
+function card(item, entry, scheduled) {
+  const {id, title, brief, steps} = item;
   const current = entry.tasks[id] ?? {};
   const meal = entry.meals?.[id];
-  const detail = meal ? mealDetails(id, meal, entry.meals.smoothie ?? {}, selected >= today)
+  const detail = meals.includes(id) ? mealDetails(id, meal ?? {}, entry.meals?.smoothie ?? {}, selected >= today)
     : `<ul>${steps.map(step => `<li>${esc(step)}</li>`).join('')}</ul>`;
-  const allowed = reminderIds.includes(id) && push.canSnooze() && settings().enabled && !current.done
-    && settings()[meal ? 'nutrition' : 'fitness'] && (id !== 'work' || Boolean(liftingDays[weekday(selected)] && !gymSlot(selected)))
-    && (id !== 'lift' || gymSlot(selected)) && (selected === today || selected === addDays(today,-1));
+  const reminder = scheduled.find(item => item.id === id);
+  const allowed = reminder && push.canSnooze() && !current.done
+    && (selected === today || selected === addDays(today,-1) || reminder.dayOffset && selected === addDays(today,1));
   const snoozedUntil = entry.snoozes?.[id];
+  const completed = current.completedAt ?? (id === 'lift' ? entry.workout?.finishedAt : null);
   const extra = id === 'lift' ? workoutLog(entry.workout, workoutPlan(selected,week(selected)), strengthHistory(db.days,selected))
     : id === 'wake' ? weighIn(db.body,selected) : '';
-  return `<article id="activity-${id}" class="${current.done ? 'done' : ''} ${id === next ? 'next' : ''}">
+  return `<article id="activity-${id}" class="${current.done ? 'done' : ''}">
     <details id="details-${id}"><summary>
       <input type="checkbox" aria-label="Complete ${esc(title)}" data-complete="${id}" ${current.done ? 'checked' : ''}>
-      <div><small>${displayTime(at)}${nextDay ? ' · next day' : ''}</small><strong>${esc(title)}</strong><small>${esc(brief)}</small></div>
+      <div>${id === 'breakfast' || id === 'dinner' ? `<strong>${esc(brief)}</strong>` : `<strong>${esc(title)}</strong><small>${esc(brief)}</small>`}
+        ${supplementStatus(id,entry)}</div>
     </summary>
-    ${detail}${extra}${supplementDetails(id,entry)}
+    ${supplementDetails(id,entry)}${detail}${extra}
+    ${current.done && Number.isFinite(completed) ? `<p><small>Completed · <time datetime="${new Date(completed).toISOString()}">${esc(new Date(completed).toLocaleString())}</time></small></p>` : ''}
     <label>${id === 'lift' ? 'Workout notes' : 'Notes'}<textarea data-note="${id}" placeholder="${meal ? 'Meal notes' : 'Energy, substitutions or discomfort'}">${esc(current.note)}</textarea></label>
     ${allowed ? `<div class="actions"><button data-snooze="${id}" data-minutes="15">Snooze 15 min</button><button data-snooze="${id}" data-minutes="30">Snooze 30 min</button></div>
       ${snoozedUntil > Date.now() ? '<small>Reminder snoozed</small>' : ''}` : ''}
@@ -241,16 +271,14 @@ function card(item, entry, next) {
 
 function render() {
   const openIds = [...app.querySelectorAll('details[open][id]')].map(item => item.id);
+  const collapsedSections = new Set([...app.querySelectorAll('.routine-section:not([open])')].map(item => item.id));
   for (const button of document.querySelectorAll('[data-view]')) {
     if (button.dataset.view === view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
   if (view === 'settings') {
-    const values = db.mealTimes;
     app.innerHTML = `<h1>Settings</h1><label>Program start <input type="date" data-program-start value="${esc(db.start)}"></label>
-      ${push.html(settings(), values)}
-      <article><details id="meal-times"><summary>Meal times</summary>${[...meals,'lateDinner'].map(id =>
-        `<label class="field">${esc(timeLabels[id])}<input type="time" data-meal-time="${id}" value="${esc(values[id] ?? defaultTimes[id])}"></label>`).join('')}</details></article>
+      ${push.html(settings(), db.mealTimes)}
       ${supplementSettings(db.supplementSettings)}
       ${grocerySection(today,db,supplementPlan)}${ingredientSettings(db.ingredients,ingredient)}
       <button data-action="export">Export history and notes</button>
@@ -264,22 +292,30 @@ function render() {
       return `<article><button data-date="${date}">${esc(displayDate(date))}</button><p>${count} completed</p></article>`;
     }).join('') : '<p>No history yet.</p>');
   } else {
-    if (selected >= today && !day(selected).meals) { captureMeals(selected); save(); }
+    if (selected >= today && meals.some(id => !day(selected).meals?.[id]?.snapshot)) { captureMeals(selected); save(); }
     captureSupplementPlan(selected);
     const entry = day(selected);
-    const list = timeline(selected);
-    const count = list.filter(item => entry.tasks[item.id]?.done).length;
+    const items = activities(selected);
+    const required = Object.keys(items).filter(id => id !== 'steps');
+    const count = required.filter(id => entry.tasks[id]?.done).length;
     const slot = gymSlot(selected, entry);
-    const next = selected === today ? list.find(item => !entry.tasks[item.id]?.done && (item.nextDay || item.at >= localClock().time))?.id : '';
+    const enabled = enabledReminderIds(settings());
+    const scheduled = settings().enabled ? remindersFor(selected,slot,reminderTimes(settings(),db.mealTimes),[],entry.gymTime)
+      .filter(item => enabled.includes(item.id) && settings()[item.group]) : [];
     app.innerHTML = `<small>Program week ${week(selected)} of 4</small><h1>${selected === today ? 'Today' : 'Daily routine'}</h1>
       <p>${esc(displayDate(selected))}</p>
       <div class="row"><input aria-label="Routine date" type="date" data-date-picker value="${selected}"><button data-date="${today}">Today</button>
         ${selected === today && localClock().time < '02:00' ? `<button data-previous-bedtime>Previous evening bedtime</button>` : ''}</div>
-      <p>${count} of ${list.length} complete</p><progress aria-label="Daily completion" max="${list.length}" value="${count}"></progress>
-      ${liftingDays[weekday(selected)] ? `<p>Gym window</p><div class="actions">${Object.entries(slotTimes).map(([key, time]) =>
-        `<button aria-pressed="${slot === key}" data-slot="${key}">${displayTime(time)}</button>`).join('')}</div>` : ''}
+      <p>${count} of ${required.length} complete</p><progress aria-label="Daily completion" max="${required.length}" value="${count}"></progress>
       ${nutritionSummary(entry)}
-      ${list.map(item => card(item, entry, next)).join('')}`;
+      ${routineSections.map(([key,title,ids]) => {
+        const cards = ids.filter(id => items[id]).map(id => card(items[id],entry,scheduled));
+        if (!cards.length) return '';
+        return `<details class="routine-section" id="routine-${key}" ${collapsedSections.has('routine-' + key) ? '' : 'open'}>
+          <summary><h2>${title}</h2></summary>
+          ${key === 'training' && items.lift ? trainingTime(selected,entry) : ''}${cards.join('')}
+        </details>`;
+      }).join('')}`;
   }
   for (const id of openIds) {
     const details = document.getElementById(id);
@@ -293,10 +329,13 @@ function openActivity(id, date) {
   view = 'today';
   selected = date;
   render();
-  const detail = document.getElementById('details-' + id);
+  if (id === 'review') { scrollTo(0,0); return; }
+  const detail = document.getElementById(id === 'morning' ? 'routine-morning' : 'details-' + id);
   if (detail) {
+    const section = detail.closest('.routine-section');
+    if (section) section.open = true;
     detail.open = true;
-    detail.closest('article').scrollIntoView({block:'start'});
+    (detail.closest('article') ?? detail).scrollIntoView({block:'start'});
     detail.querySelector('summary').tabIndex = -1;
     detail.querySelector('summary').focus({preventScroll:true});
   }
@@ -311,7 +350,7 @@ function openExercise(index) {
 }
 
 function updateLiftCompletion(entry, done) {
-  (entry.tasks.lift ||= {}).done = done;
+  setCompletion(entry,'lift',done);
   if (entry.workout) {
     if (done) {
       if (!entry.workout.result) finishWorkout(entry.workout,selected === today ? Date.now() : null);
@@ -321,7 +360,6 @@ function updateLiftCompletion(entry, done) {
       delete entry.workout.durationMs;
     }
   }
-  if (done && entry.snoozes) delete entry.snoozes.lift;
   syncChange();
   render();
 }
@@ -405,6 +443,14 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('button');
   if (!target) return;
   const data = target.dataset;
+  if (data.confirmSmoothie !== undefined) {
+    const entry = editDay(selected);
+    for (const key of pendingSmoothieSupplements(entry)) recordDose(entry,key,pendingDose(entry,key));
+    if (!entry.meals?.smoothie?.snapshot?.fraction) { consumed('smoothie',100); return; }
+    syncChange();
+    render();
+    return;
+  }
   if (data.workoutAction) { workoutAction(data); return; }
   if (isDate(data.workoutDate)) { openActivity('lift',data.workoutDate); return; }
   if (isDate(data.weighDate)) { openWeighIn(data.weighDate); return; }
@@ -438,14 +484,6 @@ document.addEventListener('click', async event => {
   if (data.view) { view = data.view; if (view === 'today') selected = today; render(); scrollTo(0,0); }
   if (isDate(data.date)) { view = 'today'; selected = data.date; render(); scrollTo(0,0); }
   if (data.previousBedtime !== undefined) openActivity('bedtime', addDays(today,-1));
-  if (Object.hasOwn(slotTimes,data.slot)) {
-    const entry = editDay(selected);
-    entry.gymSlot = data.slot;
-    entry.slot = slotTimes[data.slot];
-    if (entry.snoozes) { delete entry.snoozes.lift; delete entry.snoozes.dinner; }
-    syncChange();
-    render();
-  }
   if (data.snooze) {
     const entry = editDay(selected);
     (entry.snoozes ||= {})[data.snooze] = Date.now() + Number(data.minutes) * 60000;
@@ -456,6 +494,13 @@ document.addEventListener('click', async event => {
   if (data.action === 'test') void push.test();
   if (data.action === 'deregister') void push.disable();
   if (data.action === 'export') exportHistory();
+  if (data.action === 'suggest-reminders' || data.action === 'original-reminders') {
+    if (data.action === 'suggest-reminders') db.reminders = useSuggestedReminders(settings(),db.mealTimes);
+    else settings().simplified = false;
+    syncChange();
+    render();
+    return;
+  }
   if (data.action === 'pause' || data.action === 'resume') {
     settings().pauseUntil = data.action === 'pause' ? Date.now() + dateMs : 0;
     syncChange();
@@ -484,6 +529,14 @@ document.addEventListener('click', async event => {
 app.addEventListener('input', event => {
   const input = event.target;
   const data = input.dataset;
+  if (Object.hasOwn(supplements,data.dose) && !day(selected).supplements?.[data.dose]?.done) {
+    const entry = editDay(selected);
+    const drafts = entry.supplementDraft ||= {};
+    if (input.value === '') delete drafts[data.dose];
+    else drafts[data.dose] = quantity(input.value,supplements[data.dose].max);
+    save();
+    return;
+  }
   const workout = day(selected).workout;
   if (data.setValue && workout) {
     const row = workout.blocks[Number(data.block)].rows[Number(data.row)];
@@ -598,51 +651,66 @@ app.addEventListener('change', event => {
     saveWorkout(workout); return;
   }
   if (data.datePicker !== undefined && isDate(value)) { selected = value; render(); return; }
-  if (data.programStart !== undefined && isDate(value)) { db.start = value; save(); render(); return; }
+  if ((data.gymSlot !== undefined && Object.hasOwn(gymSlots,value)) || (data.gymTime !== undefined && (!value || isTime(value)))) {
+    const entry = editDay(selected);
+    if (data.gymSlot !== undefined) entry.gymSlot = value;
+    else entry.gymTime = value;
+    if (entry.snoozes) delete entry.snoozes.lift;
+    syncChange();
+    render();
+    return;
+  }
+  if (data.programStart !== undefined && isDate(value)) { db.start = value; syncChange(); render(); return; }
   if (data.complete) {
     const id = data.complete;
     if (meals.includes(id)) { consumed(id, input.checked ? 100 : 0); return; }
     const entry = editDay(selected);
     if (id === 'lift') { updateLiftCompletion(entry,input.checked); return; }
-    (entry.tasks[id] ||= {}).done = input.checked;
-    if (input.checked && entry.snoozes) delete entry.snoozes[id];
-    if (reminderIds.includes(id)) syncChange();
+    setCompletion(entry,id,input.checked);
+    if (reminderIds.includes(id) || id === 'fuel') syncChange();
     else save();
     render();
     return;
   }
-  if (data.reminder) { settings()[data.reminder] = input.checked; syncChange(); return; }
-  if (data.time && (!value || isTime(value))) {
-    if (value) settings().times[data.time] = value;
-    else delete settings().times[data.time];
+  if (data.reminder) { settings()[data.reminder] = input.checked; syncChange(); render(); return; }
+  if (reminderIds.includes(data.reminderActivity)) {
+    (settings().activityEnabled ||= {})[data.reminderActivity] = input.checked;
     syncChange(); render(); return;
   }
-  if (data.mealTime && isTime(value)) { db.mealTimes[data.mealTime] = value; syncChange(); render(); return; }
+  if (reminderTimeIds.includes(data.time) && (!value || isTime(value))) {
+    settings().times[data.time] = value || null;
+    syncChange(); render(); return;
+  }
   if (Object.hasOwn(supplements,data.supplementSetting)) {
     db.supplementSettings[data.supplementSetting] = input.checked;
     if (data.supplementSetting === 'whey') {
       for (const date of Object.keys(db.days).filter(date => isDate(date) && date >= today && day(date).meals)) captureMeals(date,true);
     }
-    save(); render(); return;
+    syncChange(); render(); return;
   }
   if (data.supplementAmount) {
     db.supplementSettings[data.supplementAmount] = data.supplementAmount === 'preAmount' ? quantity(value,1) : Math.max(2.5,quantity(value,5));
-    save(); render(); return;
+    syncChange(); render(); return;
   }
   if (Object.hasOwn(supplements,data.dose)) {
-    const entry = editDay(selected);
+    const entry = day(selected);
     const key = data.dose;
-    const amount = quantity(value,supplements[key].max);
-    if (entry.supplements?.[key]?.done) recordDose(key,amount);
-    else (entry.supplementDraft ||= {})[key] = amount;
-    save(); render(); return;
+    if (entry.supplements?.[key]?.done) {
+      if (value === '') { input.value = entry.supplements[key].amount; return; }
+      recordDose(entry,key,quantity(value,supplements[key].max));
+      syncChange();
+      render();
+    } else input.value = pendingDose(entry,key);
+    return;
   }
   if (Object.hasOwn(supplements,data.supplement)) {
     const entry = editDay(selected);
     const key = data.supplement;
-    const target = key === 'creatine' ? standaloneCreatine(entry.supplements?.pre?.amount) : entry.supplementPlan?.[key];
-    const amount = input.checked ? (entry.supplementDraft?.[key] || target || 0) : 0;
-    recordDose(key,quantity(amount,supplements[key].max));
+    if (!input.checked && entry.supplements?.[key]?.done && supplementTarget(entry,key) > 0) {
+      (entry.supplementDraft ||= {})[key] = entry.supplements[key].amount;
+    }
+    recordDose(entry,key,input.checked ? pendingDose(entry,key) : 0);
+    syncChange();
     render(); return;
   }
   if (data.grocery) { editGrocery()[data.grocery] = input.checked; save(); return; }
@@ -686,6 +754,7 @@ app.addEventListener('change', event => {
     else values[data.custom] = quantity(value);
   }
   updateMeal(selected,id);
+  if (id === 'smoothie' && data.amount === 'whey') syncChange();
   render();
 });
 

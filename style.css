@@ -63,7 +63,13 @@ progress { width: 100%; accent-color: #32634d; }
 .field input { flex-shrink: 0; }
 .done { background: #f8f9f7; }
 .done summary strong { color: #576159; }
-.next { border-left: 3px solid #58806a; }
+.routine-section { margin: 16px 0; }
+.routine-section > summary { padding: 0 4px; border-bottom: 1px solid #dddeda; }
+.routine-section > summary h2 { margin: 0; }
+.routine-section > article > details { border-top: 0; }
+.training-time { padding: 0 4px; }
+.reminder-row { border-bottom: 1px solid #e7ebe6; padding: 3px 0; }
+.reminder-row .field { margin: 5px 0 9px; }
 summary small + strong { margin: 2px 0; }
 dl { margin: 0; }
 dt { font-weight: 600; }
@@ -73,6 +79,13 @@ th, td { text-align: right; border-bottom: 1px solid #e5e9e3; padding: 7px 4px; 
 th:first-child { text-align: left; }
 .grocery-item { display: flex; gap: 10px; align-items: center; min-height: 34px; }
 .grocery-item:has(input:checked) span { text-decoration: line-through; color: #576159; }
+.supplement-status { color: #32634d; margin-top: 4px; }
+.supplement-panel { background: #f5f8f4; border: 1px solid #dbe6dc; border-radius: 9px; margin: 10px 0; padding: 10px 12px; }
+.supplement-panel h3 { margin: 0 0 4px; }
+.supplement-row + .supplement-row { border-top: 1px solid #dbe6dc; }
+.supplement-row p { margin: 0 0 4px; }
+.supplement-check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 4px 0; }
+.supplement-check small { display: block; }
 #form-push-status { overflow-wrap: anywhere; }
 .weigh-in { border-top: 1px solid #e7ebe6; }
 .weigh-in .actions { align-items: center; }

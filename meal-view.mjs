@@ -53,7 +53,7 @@ export function mealDetails(id, state, smoothie, editable) {
       return choices(esc(ingredient.name), `data-amount="${key}" data-meal="${id}"`,
         values.map(value => [value, `${value} ${ingredient.unit}`]), quantity);
     }
-    return field(`${esc(ingredient.name)} (${esc(ingredient.unit)})`, num(key, quantity));
+    return field(`${key === 'whey' ? 'Planned whey' : esc(ingredient.name)} (${esc(ingredient.unit)})`, num(key, quantity));
   }).join('') : meal.rows.map(row => `<p>${esc(row.name)} · ${rounded(row.amount)} ${esc(row.unit)}</p>`).join('');
   const custom = editable && (id === 'snack' || meal.recipe === 'flexible') ? `
     <details id="custom-${id}"><summary>${id === 'snack' ? 'Additional or custom snack' : 'Custom meal details'}</summary>
@@ -93,7 +93,8 @@ export function nutritionSummary(day) {
     .map(([key, amount]) => supplementValues(key,amount));
   const consumedExtras = Object.values(day.supplements ?? {}).filter(row => row.done).map(row => row.values);
   const planned = nutritionTotals(snapshots, false, plannedExtras);
-  const consumed = nutritionTotals(snapshots, true, consumedExtras, Boolean(day.supplements?.whey));
+  const explicitWhey = Boolean(day.meals?.smoothie?.explicitWhey || day.supplements?.whey);
+  const consumed = nutritionTotals(snapshots, true, consumedExtras, explicitWhey);
   const remaining = meals.filter(id => day.meals?.[id]?.snapshot && !day.tasks[id]?.done);
   return `<article><details id="nutrition-summary">
     <summary><div><strong>Daily nutrition</strong><small>${format('kcal',consumed.kcal)} consumed · ${format('kcal',planned.kcal)} planned</small></div></summary>

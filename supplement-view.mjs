@@ -1,33 +1,45 @@
 import {esc} from './meal-view.mjs';
-import {standaloneCreatine, supplements} from './supplements.mjs';
+import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements, supplements, supplementTarget} from './supplements.mjs';
+
+export function supplementStatus(activity, entry) {
+  const pending = pendingSupplements(entry,activity);
+  return pending.length ? `<small class="supplement-status">Supplements · ${pending.map(([,def]) => def.short).join(', ')} pending</small>` : '';
+}
 
 export function supplementDetails(activity, entry) {
-  const plan = entry.supplementPlan ?? {};
   const records = entry.supplements ?? {};
   const rows = Object.entries(supplements).filter(([key, def]) => def.activity === activity
-    && (plan[key] > 0 || records[key]?.done));
+    && (supplementTarget(entry,key) > 0 || records[key]?.done));
   if (!rows.length) return '';
-  return `<details id="supplements-${activity}"><summary>Supplements</summary>
+  const confirm = activity === 'smoothie' && pendingSmoothieSupplements(entry).length > 0;
+  return `<section class="supplement-panel" aria-labelledby="supplements-${activity}">
+    <h3 id="supplements-${activity}">Supplements</h3>
     ${rows.map(([key, def]) => {
       const record = records[key];
-      const currentTarget = key === 'creatine' ? standaloneCreatine(records.pre?.amount) : plan[key];
-      const target = currentTarget ?? record?.amount;
-      const amount = record?.done ? record.amount : entry.supplementDraft?.[key] ?? target;
+      const target = supplementTarget(entry,key);
+      const amount = record?.done ? record.amount : pendingSupplementAmount(entry,key);
       const creatineTotal = (records.creatine?.amount ?? 0) + (records.pre?.creatineG ?? 0);
-      return `<section><h3>${esc(record?.name ?? def.name)}</h3><p><small>${esc(def.detail)}</small></p>
-        ${currentTarget !== undefined ? `<p>Planned: ${+target.toFixed(2)} ${def.unit}.</p>` : ''}
-        ${key === 'creatine' && record?.done ? `<p>Standalone creatine already recorded: ${record.amount} g. Combined with recorded pre-workout: ${+creatineTotal.toFixed(2)} g. The saved dose stays as recorded.</p>` : ''}
-        ${key === 'pre' && record?.done ? `<p>${record.caffeineMg} mg caffeine from pre-workout. Other sources aren’t tracked here.</p>` : ''}
-        <label class="field"><span>Amount taken (${def.unit})</span><input type="number" min="0" max="${def.max}" step="${def.step}" data-dose="${key}" value="${esc(amount)}"></label>
-        <label class="grocery-item"><input type="checkbox" data-supplement="${key}" ${record?.done ? 'checked' : ''}> Taken</label>
+      const planned = target === undefined ? '' : ` · ${+target.toFixed(2)} ${def.unit}${key === 'whey' ? ` (${+(target * 31).toFixed(2)} g)` : ''}`;
+      return `<section class="supplement-row">
+        <label class="supplement-check"><input type="checkbox" data-supplement="${key}" ${record?.done ? 'checked' : ''}>
+          <span><strong>${esc(record?.name ?? def.name)}</strong><small>${def.optional ? 'Optional' : 'Daily'}${planned} · ${record?.done ? 'Taken' : 'Pending'}${key === 'pre' && !target ? ' · Outside current plan' : ''}</small></span>
+        </label>
+        <p><small>${esc(def.detail)}</small></p>
+        ${key === 'creatine' && record?.done ? `<small>${+creatineTotal.toFixed(2)} g total with recorded pre-workout.</small>` : ''}
+        ${key === 'pre' && record?.done ? `<small>${record.caffeineMg} mg caffeine recorded from pre-workout.</small>` : ''}
+        <label class="field"><span>Amount taken (${def.unit})</span><input aria-label="${def.short} amount taken (${def.unit})" type="number" min="0" max="${def.max}"
+          step="${def.step}" inputmode="${def.step === 1 ? 'numeric' : 'decimal'}" data-dose="${key}" value="${esc(amount)}"></label>
       </section>`;
-    }).join('')}</details>`;
+    }).join('')}
+    ${confirm ? `<button type="button" data-confirm-smoothie>${entry.meals?.smoothie?.snapshot?.fraction > 0
+      ? 'Confirm remaining smoothie doses' : 'Log full smoothie and shown doses'}</button>` : ''}
+  </section>`;
 }
 
 export function supplementSettings(settings) {
   return `<article><details id="supplement-settings"><summary>Supplements</summary>
     ${Object.entries(supplements).map(([key, def]) => `<label class="grocery-item"><input type="checkbox"
-      data-supplement-setting="${key}" ${settings[key] ? 'checked' : ''}> <span>${esc(def.name)}</span></label>`).join('')}
+      data-supplement-setting="${key}" ${settings[key] ? 'checked' : ''}> ${esc(def.name)}${def.optional ? ' (optional)' : ' (daily)'}</label>`).join('')}
     ${settings.pre ? `<label class="field"><span>Pre-workout scoops</span><select data-supplement-amount="preAmount">
       ${[0.5,1].map(value => `<option value="${value}" ${settings.preAmount === value ? 'selected' : ''}>${value}</option>`).join('')}
       </select></label><p><small>Midday lifting from week 3.</small></p>` : ''}

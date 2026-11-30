@@ -60,9 +60,9 @@ export const recipes = {
   scramble: recipe('Cheesy egg and turkey ham scramble', [
     ['egg',5], ['ham',100], ['mozzarella',28], ['peppers',75], ['salsa',30], ['bread',1], ['juice',250], ['oil',1],
   ], ['Chop bell peppers and turkey ham. Sauté lightly in the measured oil.', 'Beat and scramble the eggs. Add the mozzarella near the end.', 'Top with the selected salsa. Serve with toast and orange juice.'], [820, 65, 70]),
-  shake: recipe('Protein smoothie and creatine', [
+  shake: recipe('Protein smoothie', [
     ['whey',2], ['berries',150], ['banana',1], ['oats',60], ['spinach',30],
-  ], ['Blend the oats first for a smoother texture.', 'Add the remaining ingredients and water or the selected milk. Add ice as needed and blend until smooth. Use the creatine amount shown in the supplement section.'], [652, 55, 65]),
+  ], ['Blend the oats first for a smoother texture.', 'Add the remaining ingredients and water or the selected milk. Add ice as needed and blend until smooth.'], [652, 55, 65]),
   fruit: recipe('Afternoon snack', [['apple',1]], ['Prepare the selected fruit or yogurt and record any additional snack.'], [95]),
   burrito: recipe('Chicken burrito bowl', [
     ['chicken',200], ['rice',200], ['blackBeans',100], ['guacamole',60], ['mozzarella',28], ['lettucePico',150], ['queso',30], ['oil',1],
@@ -152,7 +152,7 @@ export function snapshotMeal(id, date, meal = {}, smoothie = {}, overrides = {})
     custom:hasCustom ? (meal.custom?.description ?? '') : '', fraction:meal.fraction ?? 0};
 }
 
-export function nutritionTotals(snapshots, consumed = false, extras = [], wheyRecord = false) {
+export function nutritionTotals(snapshots, consumed = false, extras = [], explicitWhey = false) {
   const totals = Object.fromEntries(nutrients.map(n => [n, {known:0, complete:true}]));
   function add(values, fraction) {
     if (!values || !fraction) return;
@@ -163,7 +163,7 @@ export function nutritionTotals(snapshots, consumed = false, extras = [], wheyRe
   }
   for (const meal of snapshots) {
     const fraction = consumed ? meal.fraction / 100 : 1;
-    add(consumed && wheyRecord && meal.withoutWhey ? meal.withoutWhey : meal.totals, fraction);
+    add(consumed && explicitWhey && meal.withoutWhey ? meal.withoutWhey : meal.totals, fraction);
   }
   for (const values of extras) add(values, 1);
   return totals;

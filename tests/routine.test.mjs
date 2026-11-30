@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {addDays, meals, remindersFor, wallTime} from '../routine.mjs';
+import {addDays, completedReminderIds, enabledReminderIds, meals, remindersFor, reminderTimes, useSuggestedReminders, wallTime} from '../routine.mjs';
 import {cleanSchedule, dueReminders} from '../backend/src/schedule.js';
 import {dinnerOptions, groceryList, nutritionTotals, snapshotMeal} from '../nutrition.mjs';
-import {planSupplements, standaloneCreatine, supplementDefaults, supplementRecord, supplementValues} from '../supplements.mjs';
+import {nutritionSummary} from '../meal-view.mjs';
+import {supplementDetails, supplementStatus} from '../supplement-view.mjs';
+import {pendingSmoothieSupplements, planSupplements, standaloneCreatine, supplementDefaults, supplementRecord, supplementTarget, supplementValues} from '../supplements.mjs';
 
 const monday = '2026-11-30';
 const now = Date.parse('2026-11-30T13:45:00Z');
@@ -13,14 +15,92 @@ const state = extra => ({
 });
 const timesFor = (date, slot) => Object.fromEntries(remindersFor(date,slot).map(item => [item.id,item.time]));
 
-test('weekday schedule contains only one gym and dinner and honors the selected window', () => {
+test('all gym choices keep the work and dinner schedule independent', () => {
   assert.deepEqual(Object.values(timesFor(monday,'midday')).filter(time => time === '11:15'), ['11:15']);
   assert.equal(timesFor(monday,'midday').dinner,'19:30');
   assert.equal(timesFor(monday,'evening').lift,'18:45');
-  assert.equal(timesFor(monday,'evening').dinner,'20:30');
-  assert.equal(timesFor(monday,'').work,'10:00');
+  for (const slot of ['', 'midday', 'evening', 'custom']) {
+    const events = remindersFor(monday,slot,{dinner:'20:15'},[],'15:35');
+    assert.deepEqual(events.filter(item => item.id === 'dinner').map(item => item.time),['20:15']);
+    assert.equal(events.find(item => item.id === 'work').time,'10:00');
+  }
+  assert.equal(timesFor(monday,'evening').dinner,'19:30');
+  assert.equal(timesFor(monday,'').lift,undefined);
+  assert.equal(timesFor(monday,'custom').lift,undefined);
   assert.equal(timesFor(addDays(monday,2),'midday').lift,undefined);
   assert.equal(timesFor(addDays(monday,6),'').cardio,undefined);
+});
+
+test('custom training reminders default to 15 minutes earlier and support independent overrides and date rollover', () => {
+  const entry = {slot:'custom',gymTime:'00:05',done:[],snoozes:{}};
+  const time = Date.parse('2026-11-30T04:50:00Z');
+  const plan = cleanSchedule(state({activities:['lift'],days:{[monday]:entry}}),time);
+  assert.equal(plan.days[monday].gymTime,'00:05');
+  assert.equal(dueReminders(plan,time)[0].key,`${monday}:lift`);
+  assert.deepEqual(dueReminders(plan,time+24*60*60000),[]);
+  plan.times.gymCustom = '00:10';
+  assert.deepEqual(dueReminders(plan,time),[]);
+  assert.equal(dueReminders(plan,time+20*60000)[0].key,`${monday}:lift`);
+  assert.equal(cleanSchedule(state({days:{[monday]:{...entry,gymTime:'24:00'}}}),time),null);
+});
+
+test('adopting suggested reminders preserves opt-in, custom times, existing switches and legacy dinner overrides', () => {
+  const existing = {enabled:true,fitness:false,nutrition:true, times:{breakfast:'11:40',lateDinner:'21:15',smoothie:'14:00'},
+    activityEnabled:{smoothie:false}};
+  const updated = useSuggestedReminders(existing,{});
+  assert.deepEqual(updated.times,existing.times);
+  assert.equal(updated.enabled,true);
+  assert.equal(updated.fitness,false);
+  assert.equal(reminderTimes(updated).breakfast,'11:40');
+  assert.equal(reminderTimes(updated).dinner,'21:15');
+  assert.equal(reminderTimes({...updated,times:{...updated.times,dinner:null}}).dinner,undefined);
+  assert.equal(reminderTimes({}, {breakfast:'12:15',lateDinner:'20:15'}).dinner,'20:15');
+  assert.equal(reminderTimes({simplified:true}).breakfast,'12:00');
+  assert.ok(enabledReminderIds(updated).includes('dinner'));
+  assert.ok(!enabledReminderIds(updated).includes('smoothie'));
+  assert.deepEqual(enabledReminderIds({simplified:true,times:{review:'22:15'}}).sort(), ['breakfast','lift','morning','sleep']);
+});
+
+test('morning and review reminders respect independent switches and synced routine completion', () => {
+  const pending = {slot:'',done:completedReminderIds({wake:{done:true},mobility:{done:true}},1),snoozes:{}};
+  const morning = state({activities:['morning'],days:{[monday]:pending}});
+  assert.equal(dueReminders(morning,now)[0].id,'morning');
+  assert.deepEqual(dueReminders({...morning,activities:[]},now),[]);
+  const all = Object.fromEntries(['wake','cardio','mobility','fuel',...meals].map(id => [id,{done:true}]));
+  morning.days[monday].done = completedReminderIds(all,1);
+  assert.deepEqual(dueReminders(morning,now),[]);
+  const review = {...morning,activities:['review']};
+  const evening = Date.parse('2026-12-01T02:00:00Z');
+  assert.deepEqual(dueReminders(review,evening),[]);
+  delete all.fuel;
+  review.days[monday].done = completedReminderIds(all,1);
+  assert.equal(dueReminders(review,evening)[0].id,'review');
+  assert.ok(completedReminderIds({wake:{done:true},mobility:{done:true}},0).includes('morning'));
+});
+
+test('supplement hints stay inside existing reminders and skip evening lifting and rest activities', () => {
+  const hints = ['smoothie','lift'];
+  const daytime = remindersFor(monday,'midday',{smoothie:'12:20'},hints);
+  assert.equal(daytime.find(item => item.id === 'smoothie').time,'12:20');
+  assert.deepEqual(daytime.filter(item => item.label.includes('planned supplements')).map(item => item.id),hints);
+  assert.equal(remindersFor(monday,'midday').find(item => item.id === 'lift').label,'Weight training');
+  const evening = remindersFor(monday,'evening',{},hints);
+  assert.equal(evening.find(item => item.id === 'lift').label,'Weight training');
+  assert.deepEqual(evening.map(item => item.id),daytime.map(item => item.id));
+  assert.equal(remindersFor(addDays(monday,2),'midday',{},hints).some(item => item.id === 'lift'),false);
+});
+
+test('synced activity hints appear on regular and snoozed reminders without creating new delivery keys', () => {
+  const time = Date.parse('2026-11-30T18:00:00Z');
+  const entry = {slot:'',done:[],snoozes:{},supplementHints:['smoothie','smoothie'],supplements:{whey:2}};
+  const plan = cleanSchedule(state({days:{[monday]:entry}}),time);
+  assert.deepEqual(plan.days[monday],{slot:'',done:[],snoozes:{},supplementHints:['smoothie']});
+  assert.equal(cleanSchedule(state({days:{[monday]:{...entry,supplementHints:['whey']}}}),time),null);
+  assert.deepEqual(dueReminders(plan,time).map(({key,label}) => [key,label]),
+    [[monday + ':smoothie','Protein smoothie. Check planned supplements in FORM.']]);
+  plan.days[monday].snoozes.smoothie = time + 15 * 60000;
+  assert.deepEqual(dueReminders(plan,time),[]);
+  assert.match(dueReminders(plan,time + 15 * 60000)[0].label,/planned supplements/);
 });
 
 test('opt-in, group toggles, pause, synced completion and bounded lookback filter reminders', () => {
@@ -111,4 +191,39 @@ test('verified whey values are counted once, including partial or separately log
   assert.equal(nutritionTotals([planned],true,[supplementRecord('whey',1).values],true).kcal.known,planned.totals.kcal.known/2);
   assert.equal(nutritionTotals([planned],true,[supplementRecord('whey',2).values],true).protein.known,
     planned.withoutWhey.protein.known/2 + 48);
+});
+
+test('explicit whey tracking uses confirmed doses while older smoothie totals still work', () => {
+  const snapshot = snapshotMeal('smoothie',monday,{fraction:50});
+  const day = {meals:{smoothie:{snapshot}},tasks:{}};
+  const consumedText = entry => nutritionSummary(entry).match(/<small>([\d.]+) kcal consumed/)[1];
+  assert.equal(Number(consumedText(day)), Math.round(snapshot.totals.kcal.known * 5) / 10);
+  day.meals.smoothie.explicitWhey = true;
+  const smoothieCalories = snapshot.withoutWhey.kcal.known / 2;
+  assert.equal(Number(consumedText(day)), Math.round(smoothieCalories * 10) / 10);
+  day.supplements = {whey:supplementRecord('whey',1.5)};
+  assert.equal(Number(consumedText(day)), Math.round((smoothieCalories + 180) * 10) / 10);
+});
+
+test('activity cards show only enabled planned doses as pending and preserve previously recorded amounts', () => {
+  const entry = {supplementPlan:{whey:2,creatine:5}, supplements:{pre:supplementRecord('pre',0.5)}};
+  assert.match(supplementStatus('smoothie',entry), /Whey, Creatine pending/);
+  assert.match(supplementDetails('smoothie',entry), /2 scoops \(62 g\)/);
+  assert.equal(supplementStatus('lift',entry),'');
+  assert.equal(supplementDetails('dinner',entry),'');
+  assert.equal(supplementTarget(entry,'creatine'),3.75);
+  assert.deepEqual(pendingSmoothieSupplements(entry),['whey','creatine']);
+  entry.supplements.creatine = supplementRecord('creatine',5);
+  assert.deepEqual(pendingSmoothieSupplements(entry),['whey']);
+  assert.match(supplementDetails('smoothie',entry), /data-dose="creatine" value="5"/);
+  assert.match(supplementDetails('smoothie',entry), /6.25 g total/);
+});
+
+test('smoothie confirmation uses the recorded fraction for the suggested whey dose', () => {
+  const entry = {supplementPlan:{whey:2,creatine:5}, meals:{smoothie:{snapshot:{fraction:50}}}};
+  assert.match(supplementDetails('smoothie',entry), /data-dose="whey" value="1"/);
+  assert.match(supplementDetails('smoothie',entry), /Confirm remaining smoothie doses/);
+  entry.supplementDraft = {whey:0.75};
+  assert.match(supplementDetails('smoothie',entry), /data-dose="whey" value="0.75"/);
+  assert.match(supplementDetails('smoothie',entry), /data-dose="creatine" value="5"/);
 });
