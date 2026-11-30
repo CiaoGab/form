@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {cardioPlan, readCardioSession, weeklyCardioMinutes} from '../cardio.mjs';
 import {addDays, completedReminderIds, enabledReminderIds, meals, remindersFor, reminderTimes, useSuggestedReminders, wallTime} from '../routine.mjs';
 import {cleanSchedule, dueReminders} from '../backend/src/schedule.js';
 import {dinnerOptions, groceryList, nutritionTotals, snapshotMeal} from '../nutrition.mjs';
@@ -14,6 +15,37 @@ const state = extra => ({
   revision:1, pauseUntil:0, times:{}, days:{}, ...extra,
 });
 const timesFor = (date, slot) => Object.fromEntries(remindersFor(date,slot).map(item => [item.id,item.time]));
+
+test('cardio targets start at 30 minutes on lifting and non-lifting days, with Sunday recovery optional', () => {
+  const briefs = ['30 min · RPE 3–4','30 min · RPE 4–5','30–35 min · RPE 4–5','30–40 min · RPE 4–5','30–40 min · RPE 4–5'];
+  for (const [index, brief] of briefs.entries()) {
+    const week = index + 1;
+    const target = {minutes:30,optional:false,brief};
+    assert.deepEqual(cardioPlan(week,monday),target);
+    assert.deepEqual(cardioPlan(week,addDays(monday,2)),target);
+    assert.deepEqual(cardioPlan(week,addDays(monday,6)),{minutes:30,optional:true,brief:'Optional · 30 min gentle recovery'});
+  }
+});
+
+test('cardio logging stores actual minutes and optional fields', () => {
+  assert.deepEqual(readCardioSession({type:'bike',duration:'12.5',heartRate:'108',distance:'4.2',rpe:'3.5',notes:'First half'}),
+    {type:'bike',minutes:12.5,heartRate:108,distance:4.2,rpe:3.5,notes:'First half'});
+  assert.deepEqual(readCardioSession({type:'treadmill',duration:'7'}),
+    {type:'treadmill',minutes:7,heartRate:null,distance:null,rpe:null,notes:''});
+  assert.equal(readCardioSession({type:'',duration:'30'}),null);
+  assert.equal(readCardioSession({type:'elliptical',duration:'0'}),null);
+});
+
+test('weekly cardio totals add split sessions and logged Sunday recovery without inferring legacy minutes', () => {
+  const days = {
+    '2026-11-23':{cardioSessions:[{minutes:22}]},
+    '2026-11-29':{cardioSessions:[{minutes:10}]},
+    [monday]:{cardioSessions:[{minutes:12.5},{minutes:15}]},
+    '2026-12-01':{tasks:{cardio:{done:true,note:'Legacy walk'}}},
+    '2026-12-02':{cardioSessions:[{minutes:100}]},
+  };
+  assert.deepEqual(weeklyCardioMinutes(days,'2026-12-01'),[[monday,27.5],['2026-11-23',32]]);
+});
 
 test('all gym choices keep the work and dinner schedule independent', () => {
   assert.deepEqual(Object.values(timesFor(monday,'midday')).filter(time => time === '11:15'), ['11:15']);

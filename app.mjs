@@ -9,6 +9,7 @@ import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isP
 import {strengthView, workoutLog} from './training-view.mjs';
 import {measuredNumber} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
+import {cardioHistory, cardioLog, cardioPlan, readCardioSession} from './cardio.mjs';
 
 const storageKey = 'form-v1';
 const app = document.getElementById('app');
@@ -187,15 +188,17 @@ const routineSections = [
   ['evening','Evening routine',['dessert','steps','sleep','bedtime']],
 ];
 
-function activities(date) {
+function activities(date, cardio) {
   const entry = day(date);
   const dow = weekday(date);
   const w = week(date) - 1;
   const items = {};
   function add(id, title, brief, steps = []) { items[id] = {id, title, brief, steps}; }
   add('wake','Wake up and hydrate','Water, daylight and body weight',['Drink water, get some daylight and get ready to move.']);
-  if (dow || entry.tasks.cardio) add('cardio','Cardio',`${['10','15','15–20','20'][w]} min`,[
-    'Easy bike or walk at a conversational pace. Keep lower-body days easy.', 'Sunday cardio is optional.',
+  add('cardio','Cardio',cardio.brief,[
+    ...(cardio.optional ? ['Keep it gentle or take a rest day.'] : []),
+    'Use a stationary bike, treadmill walking, an elliptical or outdoor walking.',
+    'Avoid HIIT and running during initial reconditioning. Shorter sessions or splitting the minutes across the day are fine.',
   ]);
   add('mobility','Mobility',`${w ? 20 : 15} min`,[
     ...(w ? [] : ['Use the shorter end of each block in week 1.']), ...mobility,
@@ -242,7 +245,7 @@ const displayDate = date => new Intl.DateTimeFormat(undefined, {
   dateStyle:'full', timeZone:'UTC',
 }).format(new Date(date + 'T12:00:00Z'));
 
-function card(item, entry, scheduled) {
+function card(item, entry, scheduled, cardio) {
   const {id, title, brief, steps} = item;
   const current = entry.tasks[id] ?? {};
   const meal = entry.meals?.[id];
@@ -254,7 +257,8 @@ function card(item, entry, scheduled) {
   const snoozedUntil = entry.snoozes?.[id];
   const completed = current.completedAt ?? (id === 'lift' ? entry.workout?.finishedAt : null);
   const extra = id === 'lift' ? workoutLog(entry.workout, workoutPlan(selected,week(selected)), strengthHistory(db.days,selected))
-    : id === 'wake' ? weighIn(db.body,selected) : '';
+    : id === 'wake' ? weighIn(db.body,selected)
+    : id === 'cardio' ? cardioLog(entry.cardioSessions,cardio) : '';
   return `<article id="activity-${id}" class="${current.done ? 'done' : ''}">
     <details id="details-${id}"><summary>
       <input type="checkbox" aria-label="Complete ${esc(title)}" data-complete="${id}" ${current.done ? 'checked' : ''}>
@@ -263,7 +267,7 @@ function card(item, entry, scheduled) {
     </summary>
     ${supplementDetails(id,entry)}${detail}${extra}
     ${current.done && Number.isFinite(completed) ? `<p><small>Completed · <time datetime="${new Date(completed).toISOString()}">${esc(new Date(completed).toLocaleString())}</time></small></p>` : ''}
-    <label>${id === 'lift' ? 'Workout notes' : 'Notes'}<textarea data-note="${id}" placeholder="${meal ? 'Meal notes' : 'Energy, substitutions or discomfort'}">${esc(current.note)}</textarea></label>
+    ${id !== 'cardio' || current.note ? `<label>${id === 'lift' ? 'Workout notes' : id === 'cardio' ? 'Activity notes' : 'Notes'}<textarea data-note="${id}" placeholder="${meal ? 'Meal notes' : 'Energy, substitutions or discomfort'}">${esc(current.note)}</textarea></label>` : ''}
     ${allowed ? `<div class="actions"><button data-snooze="${id}" data-minutes="15">Snooze 15 min</button><button data-snooze="${id}" data-minutes="30">Snooze 30 min</button></div>
       ${snoozedUntil > Date.now() ? '<small>Reminder snoozed</small>' : ''}` : ''}
     </details></article>`;
@@ -286,7 +290,7 @@ function render() {
   } else if (view === 'history') {
     const dates = Object.keys(db.days).filter(isDate).filter(date => date <= today).sort().reverse();
     app.innerHTML = '<h1>History</h1>' + strengthView(strengthHistory(db.days),strengthSelection)
-      + bodyHistory(db.body,today,bodyRange,measurementDates) + (dates.length ? dates.map(date => {
+      + cardioHistory(db.days,today) + bodyHistory(db.body,today,bodyRange,measurementDates) + (dates.length ? dates.map(date => {
       const entry = day(date);
       const count = Object.values(entry.tasks).filter(task => task?.done).length;
       return `<article><button data-date="${date}">${esc(displayDate(date))}</button><p>${count} completed</p></article>`;
@@ -295,8 +299,9 @@ function render() {
     if (selected >= today && meals.some(id => !day(selected).meals?.[id]?.snapshot)) { captureMeals(selected); save(); }
     captureSupplementPlan(selected);
     const entry = day(selected);
-    const items = activities(selected);
-    const required = Object.keys(items).filter(id => id !== 'steps');
+    const cardio = cardioPlan(week(selected),selected);
+    const items = activities(selected,cardio);
+    const required = Object.keys(items).filter(id => id !== 'steps' && !(id === 'cardio' && cardio.optional));
     const count = required.filter(id => entry.tasks[id]?.done).length;
     const slot = gymSlot(selected, entry);
     const enabled = enabledReminderIds(settings());
@@ -309,7 +314,7 @@ function render() {
       <p>${count} of ${required.length} complete</p><progress aria-label="Daily completion" max="${required.length}" value="${count}"></progress>
       ${nutritionSummary(entry)}
       ${routineSections.map(([key,title,ids]) => {
-        const cards = ids.filter(id => items[id]).map(id => card(items[id],entry,scheduled));
+        const cards = ids.filter(id => items[id]).map(id => card(items[id],entry,scheduled,cardio));
         if (!cards.length) return '';
         return `<details class="routine-section" id="routine-${key}" ${collapsedSections.has('routine-' + key) ? '' : 'open'}>
           <summary><h2>${title}</h2></summary>
@@ -563,6 +568,25 @@ const quantity = (value, max = 9999) => Math.min(max, Math.max(0, Number(value) 
 app.addEventListener('submit', event => {
   const form = event.target;
   const data = form.dataset;
+  if (data.cardioForm !== undefined) {
+    event.preventDefault();
+    const session = readCardioSession(Object.fromEntries(new FormData(form)));
+    if (!session) return;
+    const entry = editDay(selected);
+    const sessions = entry.cardioSessions ||= [];
+    if (data.cardioForm === 'new') {
+      sessions.push(session);
+      setCompletion(entry,'cardio',true);
+      syncChange();
+    } else {
+      const index = Number(data.cardioForm);
+      if (!sessions[index]) return;
+      sessions[index] = session;
+      save();
+    }
+    render();
+    return;
+  }
   if (data.weighForm !== undefined) {
     event.preventDefault();
     const amount = measuredNumber(form.querySelector('[data-weigh]').value,db.body.unit === 'lb' ? 2200 : 1000,0.01);
