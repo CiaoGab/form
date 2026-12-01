@@ -1,4 +1,4 @@
-import {addDays, gymSlots, isDate, isTime, legacyReminderIds, reminderIds, remindersFor, reminderTimeIds, supplementReminderIds, wallTime} from '../../routine.mjs';
+import {addDays, gymSlots, isDate, isTime, isWeekday, legacyReminderIds, reminderIds, remindersFor, reminderTimeIds, supplementReminderIds, wallTime} from '../../routine.mjs';
 
 const minute = 60000;
 const day = 1440 * minute;
@@ -13,7 +13,8 @@ export function cleanSchedule(input, now = Date.now()) {
   if (!record(input) || !validTimezone(input.timezone) || !Number.isSafeInteger(input.revision)
     || input.revision < 1 || ['enabled','fitness','nutrition'].some(key => typeof input[key] !== 'boolean')
     || !record(input.times) || !record(input.days) || !Number.isSafeInteger(input.pauseUntil)
-    || input.pauseUntil < 0 || input.pauseUntil > now + 8 * day) return null;
+    || input.pauseUntil < 0 || input.pauseUntil > now + 8 * day
+    || (input.inbodyDay !== undefined && !isWeekday(input.inbodyDay))) return null;
   const {date:today} = wallTime(now, input.timezone);
   const activities = input.activities;
   if (activities !== undefined && (!Array.isArray(activities) || activities.length > reminderIds.length
@@ -38,12 +39,13 @@ export function cleanSchedule(input, now = Date.now()) {
     const hints = value.supplementHints;
     if (hints !== undefined && (!Array.isArray(hints) || hints.length > supplementReminderIds.length
       || hints.some(id => !supplementReminderIds.includes(id)))) return null;
-    days[date] = {slot:value.slot, done:[...new Set(value.done)], snoozes,
+    days[date] = {slot:value.slot, done:[...new Set(value.done.filter(id => id !== 'inbody'))], snoozes,
       ...(value.gymTime ? {gymTime:value.gymTime} : {}),
       ...(hints?.length ? {supplementHints:[...new Set(hints)]} : {})};
   }
   return {timezone:input.timezone, revision:input.revision, enabled:input.enabled, fitness:input.fitness,
     nutrition:input.nutrition, pauseUntil:input.pauseUntil, times, days,
+    ...(input.inbodyDay === undefined ? {} : {inbodyDay:input.inbodyDay}),
     ...(activities === undefined ? {} : {activities:[...new Set(activities)]})};
 }
 
@@ -52,7 +54,7 @@ export function dueReminders(state, now) {
   const due = new Map();
   const currentMinute = Math.floor(now / minute) * minute;
   const activities = state.activities ?? legacyReminderIds;
-  const available = (reminder, plan) => activities.includes(reminder.id) && state[reminder.group]
+  const available = (reminder, plan) => activities.includes(reminder.id) && (!reminder.group || state[reminder.group])
     && !plan?.done.includes(reminder.id);
   for (let i = lookback; i >= 0; i--) {
     const instant = currentMinute - i * minute;
@@ -60,7 +62,7 @@ export function dueReminders(state, now) {
     for (const date of [clockDate,addDays(clockDate,1)]) {
       const plan = state.days[date];
       if (date !== clockDate && plan?.slot !== 'custom') continue;
-      for (const reminder of remindersFor(date, plan?.slot, state.times, plan?.supplementHints, plan?.gymTime)) {
+      for (const reminder of remindersFor(date, plan?.slot, state.times, plan?.supplementHints, plan?.gymTime,state.inbodyDay)) {
         if (!available(reminder,plan) || plan?.snoozes[reminder.id] || reminder.time !== time
           || (reminder.dayOffset ? addDays(date,reminder.dayOffset) : date) !== clockDate || instant < state.pauseUntil) continue;
         const key = `${date}:${reminder.id}`;
@@ -69,7 +71,7 @@ export function dueReminders(state, now) {
     }
   }
   for (const [date, plan] of Object.entries(state.days)) {
-    for (const reminder of remindersFor(date, plan.slot, state.times, plan.supplementHints, plan.gymTime)) {
+    for (const reminder of remindersFor(date, plan.slot, state.times, plan.supplementHints, plan.gymTime,state.inbodyDay)) {
       const instant = plan.snoozes[reminder.id];
       if (!available(reminder,plan) || !instant
         || instant > now || instant < currentMinute - lookback * minute || instant < state.pauseUntil) continue;

@@ -77,7 +77,7 @@ async fetch(req, env) {
   if(origin && origin !== env.APP_ORIGIN) return reply({error:'Origin forbidden'},403);
   if(req.method==='OPTIONS') return new Response(null,{status:204,headers});
   const path = new URL(req.url).pathname;
-  if(path==='/health' && req.method==='GET') return reply({ok:true,version:'0.2.2',scheduler:schedulerEnabled(env)});
+  if(path==='/health' && req.method==='GET') return reply({ok:true,version:'0.2.3',scheduler:schedulerEnabled(env)});
   if(!authorized(req,env)) return reply({error:'Unauthorized'},401);
   let stage = 'route';
   try {

@@ -1,5 +1,5 @@
 import {lifts, mobility} from './fitness.mjs';
-import {addDays, completedReminderIds, currentZone, enabledReminderIds, gymSlots, isDate, isTime, liftingDays, meals, monday, reminderIds, remindersFor, reminderTimeIds, reminderTimes, timeLabels, useSuggestedReminders, wallTime, weekday} from './routine.mjs';
+import {addDays, completedReminderIds, currentZone, defaultTimes, enabledReminderIds, gymSlots, isDate, isTime, isWeekday, liftingDays, meals, monday, reminderIds, remindersFor, reminderTimeIds, reminderTimes, timeLabels, useSuggestedReminders, wallTime, weekday} from './routine.mjs';
 import {snapshotMeal, ingredients, ingredientValue, dinnerOptions, nutrients} from './nutrition.mjs';
 import {esc, grocerySection, groceryText, ingredientSettings, mealDetails, nutritionSummary} from './meal-view.mjs';
 import {notifications} from './notifications.mjs';
@@ -7,8 +7,9 @@ import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements,
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
 import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
 import {strengthView, workoutLog} from './training-view.mjs';
-import {measuredNumber} from './body.mjs';
+import {compositionValue, measuredNumber, newInBodyRecords, parseInBody} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
+import {compositionSection, readComposition} from './inbody-view.mjs';
 import {cardioHistory, cardioLog, cardioPlan, readCardioSession} from './cardio.mjs';
 import {defaultHydrationTarget, hydrationAmount, hydrationEntry, hydrationHistory, hydrationProgress, hydrationSettings, hydrationTotals, hydrationTracker} from './hydration.mjs';
 
@@ -26,6 +27,8 @@ let ingredient = 'egg';
 let strengthSelection;
 let bodyRange = '30';
 const measurementDates = {};
+let compositionId, compositionDate, inBodyPreview, inBodyMessage;
+let inBodyRead = 0;
 let db;
 function load() {
   db = read();
@@ -37,9 +40,10 @@ function load() {
   db.body = {unit:'lb', weights:{}, composition:{}, mobility:{}, ...db.body};
   db.supplementSettings = {...supplementDefaults, ...db.supplementSettings};
   db.reminders = {enabled:false, fitness:true, nutrition:true, pauseUntil:0, times:{}, simplified:!existing, ...db.reminders};
+  db.reminders.activityEnabled = {inbody:true,...db.reminders.activityEnabled};
 }
 load();
-const save = () => localStorage.setItem(storageKey, JSON.stringify(db));
+const save = (data = db) => localStorage.setItem(storageKey, JSON.stringify(data));
 const day = date => db.days[date] ?? {tasks:{}};
 function editDay(date) {
   const result = db.days[date] ||= {tasks:{}};
@@ -66,9 +70,10 @@ function gymSlot(date, entry = day(date)) {
 }
 function schedule() {
   const reminders = settings();
-  if (!reminders.revision || reminders.timezone !== currentZone() || reminders.hintScheduleDate !== today || !reminders.flexibleRoutine) {
+  if (!reminders.revision || reminders.timezone !== currentZone() || reminders.hintScheduleDate !== today || !reminders.weeklyInBody) {
     reminders.hintScheduleDate = today;
     reminders.flexibleRoutine = true;
+    reminders.weeklyInBody = true;
     revision();
     save();
   }
@@ -90,9 +95,9 @@ function schedule() {
         ...(supplementHints.length ? {supplementHints} : {})};
     }
   }
-  const {timezone, revision:version, enabled, fitness, nutrition, pauseUntil} = reminders;
+  const {timezone, revision:version, enabled, fitness, nutrition, pauseUntil, inbodyDay = 0} = reminders;
   return {timezone, revision:version, enabled, fitness, nutrition,
-    pauseUntil, times:reminderTimes(reminders,db.mealTimes), activities:active, days};
+    pauseUntil, times:reminderTimes(reminders,db.mealTimes), activities:active, days, inbodyDay};
 }
 const push = notifications({getSchedule:schedule, onRender:render, disableReminders:() => {
   settings().enabled = false;
@@ -191,7 +196,7 @@ function addDrink(drink) {
   else render();
 }
 const routineSections = [
-  ['morning','Morning routine',['wake','cardio','mobility']],
+  ['morning','Morning routine',['wake','inbody','cardio','mobility']],
   ['first-meal','First meal',['breakfast']],
   ['during-day','During the day',['work','smoothie','snack','fuel']],
   ['training','Weight training',['lift','recovery']],
@@ -205,7 +210,14 @@ function activities(date, cardio) {
   const w = week(date) - 1;
   const items = {};
   function add(id, title, brief, steps = []) { items[id] = {id, title, brief, steps}; }
-  add('wake','Wake up and hydrate','Water, daylight and body weight',['Drink water, get some daylight and get ready to move.']);
+  add('wake','Wake up and hydrate','Water and daylight',['Drink water, get some daylight and get ready to move.']);
+  if (dow === (settings().inbodyDay ?? 0)) add('inbody',timeLabels.inbody,'',[
+    'Use the bathroom first.',
+    'Measure before breakfast, exercise and showering.',
+    'Maintain normal hydration the previous day.',
+    'Use consistent measurement conditions.',
+    'Import your InBody CSV. You can also record waist circumference and notes.',
+  ]);
   add('cardio','Cardio',cardio.brief,[
     ...(cardio.optional ? ['Keep it gentle or take a rest day.'] : []),
     'Use a stationary bike, treadmill walking, an elliptical or outdoor walking.',
@@ -262,6 +274,12 @@ function card(item, entry, scheduled, cardio) {
   const meal = entry.meals?.[id];
   const detail = meals.includes(id) ? mealDetails(id, meal ?? {}, entry.meals?.smoothie ?? {}, selected >= today)
     : `<ul>${steps.map(step => `<li>${esc(step)}</li>`).join('')}</ul>`;
+  if (id === 'inbody') {
+    const time = reminderTimes(settings(),db.mealTimes).inbody ?? defaultTimes.inbody;
+    const clock = new Date(`2000-01-01T${time}`).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
+    return `<article><details id="details-inbody"><summary><span><strong>${title}</strong><small>${clock} · Optional</small></span></summary>
+      ${detail}<button data-open-composition>Open body composition</button></details></article>`;
+  }
   const reminder = scheduled.find(item => item.id === id);
   const allowed = reminder && push.canSnooze() && !current.done
     && (selected === today || selected === addDays(today,-1) || reminder.dayOffset && selected === addDays(today,1));
@@ -305,7 +323,8 @@ function render() {
   } else if (view === 'history') {
     const dates = Object.keys(db.days).filter(isDate).filter(date => date <= today).sort().reverse();
     app.innerHTML = '<h1>History</h1>' + strengthView(strengthHistory(db.days),strengthSelection)
-      + cardioHistory(db.days,today) + hydrationHistory(db.days,today) + bodyHistory(db.body,today,bodyRange,measurementDates) + (dates.length ? dates.map(date => {
+      + cardioHistory(db.days,today) + hydrationHistory(db.days,today) + bodyHistory(db.body,today,bodyRange,measurementDates)
+      + compositionSection(db.body,compositionDate ?? today,compositionId,inBodyPreview,inBodyMessage) + (dates.length ? dates.map(date => {
       const entry = day(date);
       const count = Object.values(entry.tasks).filter(task => task?.done).length;
       return `<article><button data-date="${date}">${esc(displayDate(date))}</button><p>${count} completed</p></article>`;
@@ -316,12 +335,12 @@ function render() {
     const entry = day(selected);
     const cardio = cardioPlan(week(selected),selected);
     const items = activities(selected,cardio);
-    const required = Object.keys(items).filter(id => id !== 'steps' && !(id === 'cardio' && cardio.optional));
+    const required = Object.keys(items).filter(id => id !== 'steps' && id !== 'inbody' && !(id === 'cardio' && cardio.optional));
     const count = required.filter(id => entry.tasks[id]?.done).length;
     const slot = gymSlot(selected, entry);
     const enabled = enabledReminderIds(settings());
-    const scheduled = settings().enabled ? remindersFor(selected,slot,reminderTimes(settings(),db.mealTimes),[],entry.gymTime)
-      .filter(item => enabled.includes(item.id) && settings()[item.group]) : [];
+    const scheduled = settings().enabled ? remindersFor(selected,slot,reminderTimes(settings(),db.mealTimes),[],entry.gymTime,settings().inbodyDay)
+      .filter(item => enabled.includes(item.id) && (!item.group || settings()[item.group])) : [];
     app.innerHTML = `<small>Program week ${week(selected)} of 4</small><h1>${selected === today ? 'Today' : 'Daily routine'}</h1>
       <p>${esc(displayDate(selected))}</p>
       <div class="row"><input aria-label="Routine date" type="date" data-date-picker value="${selected}"><button data-date="${today}">Today</button>
@@ -358,6 +377,8 @@ function openActivity(id, date) {
     (detail.closest('article') ?? detail).scrollIntoView({block:'start'});
     detail.querySelector('summary').tabIndex = -1;
     detail.querySelector('summary').focus({preventScroll:true});
+  } else if (id === 'inbody') {
+    openComposition(date);
   }
 }
 
@@ -447,11 +468,32 @@ function activityLink(url = location.href) {
 }
 
 function exportHistory() {
+  const composition = Object.fromEntries(Object.entries(db.body.composition).map(([id,record]) =>
+    [id,{...record,values:{...record.values,fatFree:compositionValue(record,'fatFree')}}]));
+  const exported = {...db,body:{...db.body,composition}};
   const anchor = document.createElement('a');
-  anchor.href = URL.createObjectURL(new Blob([JSON.stringify(db,null,2)], {type:'application/json'}));
+  anchor.href = URL.createObjectURL(new Blob([JSON.stringify(exported,null,2)], {type:'application/json'}));
   anchor.download = 'form-history.json';
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+}
+function openComposition(date) {
+  compositionDate = date;
+  compositionId = undefined;
+  view = 'history';
+  render();
+  const panel = document.getElementById('body-composition');
+  panel.open = true;
+  panel.closest('article').scrollIntoView({block:'start'});
+  const heading = panel.querySelector('summary');
+  heading.tabIndex = -1;
+  heading.focus({preventScroll:true});
+}
+
+function persistComposition(composition, baselineDate = db.body.baselineDate) {
+  const next = {...db, body:{...db.body, composition, baselineDate}};
+  save(next);
+  db = next;
 }
 function editGrocery() {
   const week = monday(today);
@@ -463,6 +505,39 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('button');
   if (!target) return;
   const data = target.dataset;
+  if (data.openComposition !== undefined) { openComposition(selected); return; }
+  if (data.inbodyImport !== undefined || data.inbodyCancel !== undefined) {
+    if (data.inbodyImport !== undefined && inBodyPreview) {
+      const added = newInBodyRecords(db.body.composition,inBodyPreview.records);
+      try {
+        persistComposition({...db.body.composition,...added});
+        const count = Object.keys(added).length;
+        inBodyMessage = `Imported ${count} ${count === 1 ? 'measurement' : 'measurements'}.`;
+      } catch {
+        inBodyMessage = 'Could not save the import on this device. Free up storage and try again.';
+        render();
+        return;
+      }
+    } else inBodyMessage = '';
+    inBodyRead++;
+    inBodyPreview = undefined;
+    render();
+    return;
+  }
+  if (data.compositionEdit || data.compositionCancel !== undefined || data.compositionRemove !== undefined) {
+    if (data.compositionRemove !== undefined) {
+      const composition = {...db.body.composition};
+      delete composition[compositionId];
+      try { persistComposition(composition, db.body.baselineDate === compositionId ? null : db.body.baselineDate); }
+      catch { app.querySelector('[data-composition-form-status]').textContent = 'Could not remove the measurement.'; return; }
+    }
+    compositionId = data.compositionEdit;
+    render();
+    const editor = document.getElementById('composition-editor');
+    editor.open = Boolean(compositionId);
+    if (compositionId) editor.scrollIntoView({block:'start'});
+    return;
+  }
   if (data.hydrationType) {
     const drink = hydrationEntry(data.hydrationType,data.hydrationMl);
     if (drink) addDrink(drink);
@@ -516,7 +591,6 @@ document.addEventListener('click', async event => {
     const kind = data.removeMeasurement;
     const date = measurementDates[kind] ?? today;
     delete db.body[kind][date];
-    if (kind === 'composition' && db.body.baselineDate === date) delete db.body.baselineDate;
     save(); render(); return;
   }
   if (data.view) { view = data.view; if (view === 'today') selected = today; render(); scrollTo(0,0); }
@@ -601,6 +675,23 @@ const quantity = (value, max = 9999) => Math.min(max, Math.max(0, Number(value) 
 app.addEventListener('submit', event => {
   const form = event.target;
   const data = form.dataset;
+  if (data.compositionForm !== undefined) {
+    event.preventDefault();
+    const id = compositionId ?? 'manual:' + crypto.randomUUID();
+    const record = readComposition(form,db.body.unit,db.body.composition[id]);
+    const status = form.querySelector('[data-composition-form-status]');
+    if (!isDate(record.date) || !record.note && !Object.values(record.values).some(value => value !== null)) {
+      status.textContent = 'Enter a measurement or notes.';
+      return;
+    }
+    const baseline = form.elements.baseline.checked ? id : db.body.baselineDate === id ? null : db.body.baselineDate;
+    try { persistComposition({...db.body.composition,[id]:record},baseline); }
+    catch { status.textContent = 'Could not save the measurement on this device.'; return; }
+    compositionId = undefined;
+    document.getElementById('composition-editor').open = false;
+    render();
+    return;
+  }
   if (data.hydrationForm !== undefined) {
     event.preventDefault();
     const {type,amount} = Object.fromEntries(new FormData(form));
@@ -644,14 +735,10 @@ app.addEventListener('submit', event => {
   if (data.measurement) {
     event.preventDefault();
     const kind = data.measurement;
-    const {date,baseline,record} = readMeasurement(form,kind,db.body.unit);
+    const {date,record} = readMeasurement(form);
     if (!isDate(date) || !(Object.keys(record.values).length || record.note || record.shoulderNote || record.thoracicNote)) return;
     db.body[kind][date] = record;
     measurementDates[kind] = date;
-    if (kind === 'composition') {
-      if (baseline) db.body.baselineDate = date;
-      else if (db.body.baselineDate === date) delete db.body.baselineDate;
-    }
     save(); render(); return;
   }
   if (data.exerciseForm !== undefined) {
@@ -666,10 +753,33 @@ app.addEventListener('submit', event => {
   }
 });
 
-app.addEventListener('change', event => {
+app.addEventListener('change', async event => {
   const input = event.target;
   const data = input.dataset;
   const value = input.value;
+  if (data.inbodyFile !== undefined) {
+    const file = input.files[0];
+    if (!file) return;
+    const request = ++inBodyRead;
+    inBodyPreview = undefined;
+    inBodyMessage = 'Reading CSV…';
+    render();
+    try {
+      const preview = parseInBody(await file.text());
+      if (request !== inBodyRead) return;
+      inBodyPreview = preview;
+      inBodyMessage = '';
+    } catch (error) {
+      if (request !== inBodyRead) return;
+      inBodyMessage = error.message || 'Could not read the CSV.';
+    }
+    if (view === 'history') render();
+    return;
+  }
+  if (data.inbodyDay !== undefined && isWeekday(Number(value))) {
+    settings().inbodyDay = Number(value);
+    syncChange(); render(); return;
+  }
   if (data.hydrationTarget !== undefined) {
     const amount = hydrationAmount(value);
     if (amount === null) input.value = hydrationTarget();

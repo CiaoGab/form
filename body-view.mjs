@@ -1,7 +1,7 @@
 import {esc} from './meal-view.mjs';
 import {chart} from './chart.mjs';
-import {compositionFields, measuredNumber, measurementBaseline, mobilityFields, rollingWeight, weightHistory} from './body.mjs';
-import {fromKg, round, toKg} from './training.mjs';
+import {measuredNumber, measurementBaseline, mobilityFields, rollingWeight, weightHistory} from './body.mjs';
+import {fromKg, round} from './training.mjs';
 
 export const units = ['lb','kg'];
 const valueText = (value,unit) => `${round(fromKg(value,unit),2)} ${unit}`;
@@ -31,47 +31,39 @@ export function weighIn(body, date) {
   </section>`;
 }
 
-function measurementForm(kind, records, date, unit, baseline) {
-  const fields = kind === 'composition' ? compositionFields : mobilityFields;
+function mobilityForm(records, date) {
   const record = records[date] ?? {values:{}};
-  return `<form data-measurement="${kind}">
+  return `<form data-measurement="mobility">
     <label>Measurement date <input type="date" name="date" value="${date}" required></label>
-    ${Object.entries(fields).map(([id,[label, measure, max]]) => {
+    ${Object.entries(mobilityFields).map(([id,[label, measure, max]]) => {
       const value = record.values[id];
-      const display = value == null ? '' : measure === 'mass' ? round(fromKg(value,unit),2) : value;
-      return `<label class="field"><span>${label}${measure ? ` (${measure === 'mass' ? unit : measure})` : ''}</span>
-        <input name="${id}" type="number" min="0" max="${max ?? (measure === 'mass' && unit === 'lb' ? 2200 : 1000)}" step="any" inputmode="decimal" value="${display}"></label>`;
+      return `<label class="field"><span>${label} (${measure})</span>
+        <input name="${id}" type="number" min="0" max="${max}" step="any" inputmode="decimal" value="${value ?? ''}"></label>`;
     }).join('')}
-    ${kind === 'mobility' ? `<label>Shoulder observations<textarea name="shoulderNote">${esc(record.shoulderNote)}</textarea></label>
-      <label>Thoracic observations<textarea name="thoracicNote">${esc(record.thoracicNote)}</textarea></label>` : ''}
+    <label>Shoulder observations<textarea name="shoulderNote">${esc(record.shoulderNote)}</textarea></label>
+    <label>Thoracic observations<textarea name="thoracicNote">${esc(record.thoracicNote)}</textarea></label>
     <label>Notes<textarea name="note">${esc(record.note)}</textarea></label>
-    ${kind === 'composition' ? `<label class="grocery-item"><input type="checkbox" name="provisional" ${record.provisional?'checked':''}> Provisional</label>
-      <label class="grocery-item"><input type="checkbox" name="baseline" ${baseline===date?'checked':''}> Use as composition baseline</label>` : ''}
     <div class="actions"><button type="submit">Save measurement</button>
-      ${records[date] ? `<button type="button" data-remove-measurement="${kind}">Remove entry</button>` : ''}</div>
+      ${records[date] ? '<button type="button" data-remove-measurement="mobility">Remove entry</button>' : ''}</div>
   </form>`;
 }
 
-function measurements(kind, body, editDate) {
-  const records = body[kind];
-  const unit = body.unit;
-  const fields = kind === 'composition' ? compositionFields : mobilityFields;
-  const baseline = measurementBaseline(records,kind === 'composition' ? body.baselineDate : null);
-  return `<details id="body-${kind}"><summary><strong>${kind === 'composition' ? 'Body composition' : 'Mobility measurements'}</strong></summary>
-    ${measurementForm(kind,records,editDate,unit,body.baselineDate)}
-    ${Object.keys(records).sort().reverse().map(date => {
+function mobilityMeasurements(records, editDate) {
+  const dates = Object.keys(records).sort().reverse();
+  const baseline = measurementBaseline(records);
+  return `<details id="body-mobility"><summary><strong>Mobility measurements</strong></summary>
+    ${mobilityForm(records,editDate)}
+    ${dates.map(date => {
       const record = records[date];
       return `<section class="measurement-record">
         <div class="row"><strong>${date}${date === baseline ? ' · Baseline' : ''}${record.provisional ? ' · Provisional' : ''}</strong>
-          <button type="button" data-edit-measurement="${kind}" data-record-date="${date}">Edit</button></div>
-        <dl>${Object.entries(fields).filter(([key]) => record.values[key] !== undefined).map(([key,[label, measure]]) => {
+          <button type="button" data-edit-measurement="mobility" data-record-date="${date}">Edit</button></div>
+        <dl>${Object.entries(mobilityFields).filter(([key]) => record.values[key] !== undefined).map(([key,[label, measure]]) => {
           const value = record.values[key];
-          const mass = measure === 'mass';
           const baseValue = records[baseline]?.values[key];
           const diff = date !== baseline && Number.isFinite(baseValue) ? value - baseValue : null;
-          const deltaUnit = mass ? unit : measure === '%' ? 'pp' : measure;
-          return `<dt>${label}</dt><dd>${mass ? valueText(value,unit) : `${round(value,2)} ${esc(measure)}`}
-            ${diff === null ? '' : `<small>(${signed(mass ? fromKg(diff,unit) : diff)} ${esc(deltaUnit)} vs baseline)</small>`}</dd>`;
+          return `<dt>${label}</dt><dd>${round(value,2)} ${esc(measure)}
+            ${diff === null ? '' : `<small>(${signed(diff)} ${esc(measure)} vs baseline)</small>`}</dd>`;
         }).join('')}</dl>
         ${record.shoulderNote ? `<p>Shoulder: ${esc(record.shoulderNote)}</p>` : ''}
         ${record.thoracicNote ? `<p>Thoracic: ${esc(record.thoracicNote)}</p>` : ''}
@@ -114,20 +106,17 @@ export function bodyHistory(body, today, range, editDates) {
       ${visible.length ? visible.slice().reverse().map(({date,value}) => `<p class="row"><span>${date} · ${valueText(value,unit)}</span>
         <button type="button" data-weigh-date="${date}">Edit</button></p>`).join('') : '<p>No weigh-ins in this period.</p>'}
     </details>
-    ${measurements('composition',body,editDates.composition ?? today)}
-    ${measurements('mobility',body,editDates.mobility ?? today)}
+    ${mobilityMeasurements(body.mobility,editDates.mobility ?? today)}
   </details></article>`;
 }
 
-export function readMeasurement(form, kind, unit) {
+export function readMeasurement(form) {
   const data = new FormData(form);
-  const defs = kind === 'composition' ? compositionFields : mobilityFields;
   const values = {};
-  for (const [key,[,measure,max]] of Object.entries(defs)) {
-    const value = measuredNumber(data.get(key),max ?? (measure === 'mass' && unit === 'lb' ? 2200 : 1000));
-    if (value !== null) values[key] = measure === 'mass' ? toKg(value,unit) : value;
+  for (const [key,[,,max]] of Object.entries(mobilityFields)) {
+    const value = measuredNumber(data.get(key),max);
+    if (value !== null) values[key] = value;
   }
-  return {date:data.get('date'), baseline:data.has('baseline'),
-    record:{values, note:data.get('note').trim(), ...(kind === 'composition' ? {provisional:data.has('provisional')}
-      : {shoulderNote:data.get('shoulderNote').trim(),thoracicNote:data.get('thoracicNote').trim()})}};
+  return {date:data.get('date'), record:{values, note:data.get('note').trim(),
+    shoulderNote:data.get('shoulderNote').trim(),thoracicNote:data.get('thoracicNote').trim()}};
 }

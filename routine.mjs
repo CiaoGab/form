@@ -6,7 +6,7 @@ export const defaultTimes = {
   wake: '08:45', cardio: '09:00', mobility: '09:20', breakfast: '09:40',
   work: '10:00', gymMidday: '11:15', smoothie: '13:00', snack: '16:30',
   gymEvening: '18:45', dinner: '19:30', lateDinner: '20:30',
-  steps: '21:00', dessert: '22:00', sleep: '23:45', morning:'08:45', review:'21:00', fuel:'15:00',
+  steps: '21:00', dessert: '22:00', sleep: '23:45', morning:'08:45', review:'21:00', fuel:'15:00', inbody:'09:00',
 };
 export const timeLabels = {
   wake: 'Wake up and hydrate', cardio: 'Cardio', mobility: 'Mobility',
@@ -14,10 +14,12 @@ export const timeLabels = {
   smoothie: 'Protein smoothie', snack: 'Afternoon snack',
   gymEvening: 'Evening workout reminder', gymCustom: 'Custom workout reminder', dinner: 'Evening meal',
   steps: 'Evening walk', dessert: 'Yogurt dessert', sleep: 'Wind down', morning:'Morning routine',
-  review:'Review meals and habits', lift:'Weight training', fuel:'Hydration',
+  review:'Review meals and habits', lift:'Weight training', fuel:'Hydration', inbody:'Weekly InBody check-in',
 };
+export const weekdays = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+export const isWeekday = value => Number.isInteger(value) && value >= 0 && value < weekdays.length;
 export const legacyReminderIds = ['wake', 'cardio', 'mobility', 'work', 'lift', 'steps', 'sleep', ...meals];
-export const reminderIds = [...legacyReminderIds, 'morning', 'review', 'fuel'];
+export const reminderIds = [...legacyReminderIds, 'morning', 'review', 'fuel', 'inbody'];
 export const suggestedReminderIds = ['morning', 'breakfast', 'lift', 'review', 'sleep'];
 export const supplementReminderIds = ['breakfast', 'smoothie', 'snack', 'dinner', 'sleep', 'lift'];
 export const reminderTimeIds = [...Object.keys(defaultTimes), 'gymCustom'];
@@ -84,7 +86,7 @@ export function wallTime(timestamp, timeZone) {
   return { date: `${values.year}-${values.month}-${values.day}`, time: `${values.hour}:${values.minute}` };
 }
 
-export function remindersFor(date, slot, times = {}, supplementHints = [], customTime) {
+export function remindersFor(date, slot, times = {}, supplementHints = [], customTime, inbodyDay = 0) {
   const at = {...defaultTimes, ...times};
   const dow = weekday(date);
   const lifting = Boolean(liftingDays[dow]);
@@ -96,6 +98,7 @@ export function remindersFor(date, slot, times = {}, supplementHints = [], custo
     ['sleep', at.sleep, timeLabels.sleep], ['morning', at.morning, timeLabels.morning], ['review', at.review, timeLabels.review],
     ['fuel', at.fuel, timeLabels.fuel],
   ];
+  if (dow === inbodyDay) reminders.push(['inbody', at.inbody, 'InBody check-in before breakfast and exercise']);
   if (dow) reminders.push(['cardio', at.cardio, timeLabels.cardio]);
   if (dow >= 1 && dow <= 5) reminders.push(['work', at.work, timeLabels.work]);
   if (lifting) {
@@ -110,6 +113,6 @@ export function remindersFor(date, slot, times = {}, supplementHints = [], custo
   return reminders.map(([id, time, label, dayOffset = 0]) => {
     const supplementHint = supplementHints.includes(id) && (id !== 'lift' || slot === 'midday');
     return {id, time, dayOffset, label:supplementHint ? `${label}. Check planned supplements in FORM.` : label,
-      group: meals.includes(id) || id === 'review' || id === 'fuel' ? 'nutrition' : 'fitness'};
+      group: id === 'inbody' ? null : meals.includes(id) || id === 'review' || id === 'fuel' ? 'nutrition' : 'fitness'};
   });
 }

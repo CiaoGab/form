@@ -1,4 +1,4 @@
-import {currentZone, defaultTimes, enabledReminderIds, reminderIds, reminderTimes, suggestedReminderIds, timeLabels} from './routine.mjs';
+import {currentZone, defaultTimes, enabledReminderIds, reminderIds, reminderTimes, suggestedReminderIds, timeLabels, weekdays} from './routine.mjs';
 
 const api = 'https://form-notifications.ciaogab.workers.dev';
 const tokenKey = 'form-notification-token';
@@ -156,7 +156,10 @@ export function notifications({getSchedule, onRender, disableReminders}) {
       data-reminder-activity="${id}" ${enabled.includes(id) ? 'checked' : ''}>${timeLabels[id]}</label>
       ${id === 'lift' ? `<details id="workout-reminder-times"><summary>Workout reminder times</summary>
         <p><small>Defaults to 15 minutes before the training time you select in Today.</small></p>
-        ${['gymMidday','gymEvening','gymCustom'].map(key => time(key)).join('')}</details>` : time(id,`${timeLabels[id]} time`)}</div>`;
+        ${['gymMidday','gymEvening','gymCustom'].map(key => time(key)).join('')}</details>` : time(id,`${timeLabels[id]} time`)}
+      ${id === 'inbody' ? `<label class="field"><span>Check-in day</span><select data-inbody-day>
+        ${weekdays.map((name,index) => `<option value="${index}" ${index === (settings.inbodyDay ?? 0) ? 'selected' : ''}>${name}</option>`).join('')}
+      </select></label>` : ''}</div>`;
     return `<article><h2>Notifications</h2><p id="form-push-status" role="status"></p>
       ${connected ? '<p><small id="form-sync-status"></small></p>' : ''}
       <label class="grocery-item"><input type="checkbox" data-reminder="enabled" ${settings.enabled?'checked':''}> Enable automatic reminders</label>

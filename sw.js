@@ -1,11 +1,11 @@
-const cacheName = 'form-v1.3.3';
+const cacheName = 'form-v1.3.4';
 const assets = [
   './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs',
   './fitness.mjs', './routine.mjs', './nutrition.mjs', './meal-view.mjs', './notifications.mjs',
   './supplements.mjs', './supplement-view.mjs',
-  './training.mjs', './training-view.mjs', './body.mjs', './body-view.mjs', './chart.mjs', './cardio.mjs', './hydration.mjs',
+  './training.mjs', './training-view.mjs', './body.mjs', './body-view.mjs', './inbody-view.mjs', './chart.mjs', './cardio.mjs', './hydration.mjs',
 ];
-const activities = ['wake','cardio','mobility','work','lift','steps','sleep','breakfast','smoothie','snack','dinner','dessert','morning','review','fuel'];
+const activities = ['wake','cardio','mobility','work','lift','steps','sleep','breakfast','smoothie','snack','dinner','dessert','morning','review','fuel','inbody'];
 
 self.addEventListener('install', event => event.waitUntil((async () => {
   const cache = await caches.open(cacheName);

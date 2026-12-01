@@ -99,6 +99,10 @@ th:first-child { text-align: left; }
 .set-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .workout-set .actions { margin-top: 0; }
 .measurement-record { border-top: 1px solid #e7ebe6; margin-top: 10px; }
+#body-composition dd small { display: block; }
+#body-composition input[type=file] { display: block; width: 100%; margin-top: 4px; }
+#body-composition .field input[type=text] { width: 50%; }
+#body-composition small { overflow-wrap: anywhere; }
 .record-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .progress-chart { width: 100%; height: auto; color: #576159; }
 .progress-chart text { fill: currentColor; font-size: 11px; }
