@@ -70,6 +70,7 @@ export function strengthHistory(days, before) {
   for (const date of Object.keys(days).filter(isDate).sort()) {
     if (before && date >= before) continue;
     for (const block of days[date].workout?.blocks ?? []) {
+      if (block.type === 'cardio' || block.type === 'mobility') continue;
       const rows = workingSets(block);
       const warmups = block.rows.filter(row => row.kind === 'warm' && isPerformed(row,block.exercise.mode));
       if (!rows.length && !warmups.length && !block.note && !block.skipped) continue;
@@ -113,14 +114,16 @@ export function createWorkout(plan, history, lastWorkout) {
   })};
 }
 
-export function changeExercise(workout, index, {name,setup,mode,unit}, history) {
+export function changeExercise(workout, index, {name,setup,mode,unit,exerciseId,cue}, history) {
   const block = workout.blocks[index];
   const old = block.exercise;
   const newName = name.trim().replace(/\s+/g,' ');
   const exercise = {...old, name:newName || old.prescribedName || old.name, setup:setup.trim(), mode, unit};
   exercise.prescribedId = old.prescribedId ?? old.id;
   exercise.prescribedName = old.prescribedName ?? old.name;
-  exercise.id = normalize(exercise.name) === normalize(exercise.prescribedName) ? exercise.prescribedId : 'custom:' + normalize(exercise.name);
+  exercise.id = exerciseId || (normalize(exercise.name) === normalize(exercise.prescribedName)
+    ? exercise.prescribedId : 'custom:' + normalize(exercise.name));
+  if (cue !== undefined) exercise.cue = cue;
   if (strengthKey(exercise) === strengthKey(old)) {
     if (unit !== old.unit) for (const row of block.rows) {
       if (row.load !== null) row.load = fromKg(toKg(row.load,old.unit),unit);
@@ -131,6 +134,11 @@ export function changeExercise(workout, index, {name,setup,mode,unit}, history) 
   const preserve = block.rows.some(row => isPerformed(row,old.mode)) || block.note || block.skipped;
   const completed = Math.min(block.planned,workingSets(block).length);
   const next = makeBlock(exercise,block.planned - (preserve ? completed : 0),history);
+  if (workout.sessionId) {
+    const {id,type,planBlockId,planBlockIndex,group,prescription,notes} = block;
+    Object.assign(next,{id:preserve ? undefined : id,type,planBlockId,planBlockIndex,group,prescription,notes});
+    for (const row of next.rows) if (row.reps !== null || row.load !== null) row.suggestion = 'Local history';
+  }
   if (!preserve) { workout.blocks[index] = next; return index; }
   block.retired = true;
   block.rows = block.rows.filter(row => isPerformed(row,old.mode));
@@ -161,7 +169,9 @@ export function finishWorkout(workout, timestamp) {
   if (Number.isFinite(timestamp) && Number.isFinite(workout.startedAt) && timestamp >= workout.startedAt) {
     workout.durationMs = timestamp - workout.startedAt;
   }
-  workout.result = planned > 0 && planned === credited ? 'complete' : 'partial';
+  const activities = workout.blocks.filter(block => block.type === 'cardio' || block.type === 'mobility');
+  workout.result = planned + activities.length > 0 && planned === credited &&
+    activities.every(block => block.activity?.completedAt != null) ? 'complete' : 'partial';
 }
 
 export function sessionLoads(session, unit) {

@@ -1,5 +1,5 @@
 import {esc} from './meal-view.mjs';
-import {classifyWorkoutBlock, normalizeWorkout} from './workout-normalization.mjs?v=1.4-diagnostics.4';
+import {classifyWorkoutBlock, normalizeWorkout} from './workout-normalization.mjs';
 
 const worker = 'https://form-notifications.ciaogab.workers.dev';
 const workoutDate = '2026-12-07';

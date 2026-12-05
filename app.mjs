@@ -1,13 +1,16 @@
-import {lifts, mobility} from './fitness.mjs';
+import {mobility} from './fitness.mjs';
 import {addDays, completedReminderIds, currentZone, defaultTimes, enabledReminderIds, gymSlots, isDate, isTime, isWeekday, liftingDays, meals, monday, reminderIds, remindersFor, reminderTimeIds, reminderTimes, timeLabels, useSuggestedReminders, wallTime, weekday} from './routine.mjs';
 import {snapshotMeal, ingredients, ingredientValue, dinnerOptions, nutrients} from './nutrition.mjs';
 import {esc, grocerySection, groceryText, ingredientSettings, mealDetails, nutritionSummary} from './meal-view.mjs';
 import {notifications} from './notifications.mjs';
 import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements, planSupplements, supplementDefaults, supplementRecord, supplements, supplementTarget, supplementValues} from './supplements.mjs';
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
-import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
-import {strengthView, workoutLog} from './training-view.mjs';
-import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.4-diagnostics.4';
+import {addWorkoutSet, changeExercise, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
+import {clockLabel, strengthView, workoutLog} from './training-view.mjs';
+import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.4.0';
+import {trainingFeed} from './training-feed.mjs';
+import {hasNewPlan, nextTrainingBlock, planSelection, queueWorkout, restAfterSet, startTraining, substituteTrainingExercise, timedBlock} from './adaptive-training.mjs';
+import {trainingOverview} from './adaptive-view.mjs';
 import {compositionValue, measuredNumber, newInBodyRecords, parseInBody} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
 import {compositionSection, readComposition} from './inbody-view.mjs';
@@ -24,7 +27,7 @@ function read() {
 function localClock() { return wallTime(Date.now(), currentZone()); }
 let {date:today} = localClock();
 let selected = today;
-let view = 'today';
+let view = 'training';
 let ingredient = 'egg';
 let strengthSelection;
 let bodyRange = '30';
@@ -45,8 +48,52 @@ function load() {
   db.reminders.activityEnabled = {inbody:true,...db.reminders.activityEnabled};
 }
 load();
+const latestActive = Object.entries(db.days)
+  .filter(([date,entry]) => isDate(date) && entry?.workout?.sessionId && !entry.workout.result)
+  .sort((a,b) => (b[1].workout.startedAt ?? 0)-(a[1].workout.startedAt ?? 0))[0];
+if (latestActive) selected = latestActive[0];
 const save = (data = db) => localStorage.setItem(storageKey, JSON.stringify(data));
 const day = date => db.days[date] ?? {tasks:{}};
+const feed = trainingFeed({storage:localStorage, getToken:()=>localStorage.getItem('form-notification-token'), onChange:updateTrainingFromFeed});
+let libraryRendered;
+const fallbackPlan = date => workoutPlan(date,week(date));
+const selectedPlan = date => planSelection(feed.current(date),fallbackPlan(date));
+function overview() {
+  const workout = day(selected).workout;
+  const selection = selectedPlan(selected);
+  return trainingOverview({date:selected,today,workout,selection,schedule:feed.schedule(),localPlan:fallbackPlan,
+    changed:hasNewPlan(workout,selection)});
+}
+function updateTrainingFromFeed() {
+  if (view !== 'training') return;
+  const area = app.querySelector('[data-training-overview]');
+  if (!area) return;
+  const workout = day(selected).workout;
+  if (workout && libraryRendered !== feed.library() &&
+      !app.contains(document.activeElement?.closest('input,textarea,select'))) {
+    render();
+    return;
+  }
+  const weekOpen = area.querySelector('details')?.open;
+  area.innerHTML = overview();
+  if (weekOpen) area.querySelector('details').open = true;
+  if (!workout) app.querySelector('[data-training-log]').innerHTML = trainingLog(null);
+}
+function trainingLog(workout) {
+  const selection = selectedPlan(selected);
+  if (!workout && selection.loading && navigator.onLine) return '<p role="status">Loading the Sheet plan…</p>';
+  return workoutLog(workout,selection.plan,workout ? strengthHistory(db.days,selected) : new Map(),feed.library());
+}
+function refreshTraining() {
+  if (!document.hidden) void feed.refresh(selected,{online:navigator.onLine}).catch(() => {});
+}
+function openTraining(date) {
+  selected = date;
+  view = 'training';
+  render();
+  scrollTo(0,0);
+  refreshTraining();
+}
 function editDay(date) {
   const result = db.days[date] ||= {tasks:{}};
   result.tasks ||= {};
@@ -233,13 +280,9 @@ function activities(date, cardio) {
       'Get set up for work. Take easy movement breaks during the day.',
     ]);
   }
-  if (liftingDays[dow]) {
-    const sets = ['2 sets','2 sets','2–3 sets','3 sets'][w];
-    const effort = ['4','3–4','3','2–3'][w];
-    add('lift',lifts[dow][0],`${sets} · ${effort} RIR`,[
-      'Warm up for 5–7 minutes. Rest 2–3 minutes between compound sets and 60–90 seconds between isolation sets.',
-      'Keep the range comfortable. Use a neutral grip where listed, and stop or substitute painful movements.',
-    ]);
+  const {plan} = selectedPlan(date);
+  if (entry.workout || plan || liftingDays[dow] && !feed.current(date).known) {
+    add('lift',entry.workout?.title ?? plan?.title ?? 'Weight training','View plan and log sets');
   } else {
     add('recovery',dow === 0 ? 'Rest' : 'Active recovery',dow === 0 ? 'Gentle mobility' : 'Easy movement',[
       'Do your mobility routine or take an easy walk as tolerated.',
@@ -289,7 +332,7 @@ function card(item, entry, scheduled, cardio) {
   const completed = current.completedAt ?? (id === 'lift' ? entry.workout?.finishedAt : null);
   const fluids = id === 'fuel' ? hydrationTotals(entry.hydration) : null;
   const status = fluids ? hydrationProgress(fluids,hydrationTarget()) : brief;
-  const extra = id === 'lift' ? workoutLog(entry.workout, workoutPlan(selected,week(selected)), strengthHistory(db.days,selected))
+  const extra = id === 'lift' ? `<button type="button" data-training-date="${selected}">Open Training</button>`
     : id === 'wake' ? weighIn(db.body,selected)
     : id === 'cardio' ? cardioLog(entry.cardioSessions,cardio)
     : fluids ? hydrationTracker(entry.hydration,hydrationTarget(),fluids) : '';
@@ -314,7 +357,14 @@ function render() {
     if (button.dataset.view === view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
-  if (view === 'settings') {
+  if (view === 'training') {
+    libraryRendered = feed.library();
+    app.innerHTML = `<h1>Training</h1>
+      <div class="row"><input aria-label="Training date" type="date" data-training-picker value="${selected}">
+        <button type="button" data-training-date="${today}">Today</button></div>
+      <article data-training-overview>${overview()}</article>
+      <article data-training-log>${trainingLog(day(selected).workout)}</article>`;
+  } else if (view === 'settings') {
     app.innerHTML = `<h1>Settings</h1><label>Program start <input type="date" data-program-start value="${esc(db.start)}"></label>
       ${push.html(settings(), db.mealTimes)}
       ${diagnostics.html()}
@@ -330,7 +380,9 @@ function render() {
       + compositionSection(db.body,compositionDate ?? today,compositionId,inBodyPreview,inBodyMessage) + (dates.length ? dates.map(date => {
       const entry = day(date);
       const count = Object.values(entry.tasks).filter(task => task?.done).length;
-      return `<article><button data-date="${date}">${esc(displayDate(date))}</button><p>${count} completed</p></article>`;
+      return `<article><div class="row"><button data-date="${date}">${esc(displayDate(date))}</button>
+        ${entry.workout ? `<button type="button" data-workout-date="${date}" aria-label="Open workout for ${esc(displayDate(date))}">Open workout</button>` : ''}
+        </div><p>${count} completed</p></article>`;
     }).join('') : '<p>No history yet.</p>');
   } else {
     if (selected >= today && meals.some(id => !day(selected).meals?.[id]?.snapshot)) { captureMeals(selected); save(); }
@@ -369,6 +421,7 @@ function render() {
 
 function openActivity(id, date) {
   if (!isDate(date)) return;
+  if (id === 'lift') { openTraining(date); return; }
   view = 'today';
   selected = date;
   render();
@@ -389,7 +442,8 @@ function openActivity(id, date) {
 function openExercise(index) {
   const details = document.getElementById('exercise-' + index);
   if (!details) return;
-  document.getElementById('details-lift').open = true;
+  const parent = document.getElementById('details-lift');
+  if (parent) parent.open = true;
   details.open = true;
   details.scrollIntoView({block:'start'});
 }
@@ -398,19 +452,22 @@ function updateLiftCompletion(entry, done) {
   setCompletion(entry,'lift',done);
   if (entry.workout) {
     if (done) {
-      if (!entry.workout.result) finishWorkout(entry.workout,selected === today ? Date.now() : null);
+      if (!entry.workout.result) finishWorkout(entry.workout,entry.workout.sessionId || selected === today ? Date.now() : null);
+      delete entry.workout.restUntil;
     } else {
       delete entry.workout.result;
       delete entry.workout.finishedAt;
       delete entry.workout.durationMs;
     }
   }
+  if (entry.workout) queueWorkout(db,entry.workout);
   syncChange();
   render();
 }
 
 function saveWorkout(workout, redraw = true) {
   if (workout.result) finishWorkout(workout,workout.finishedAt);
+  queueWorkout(db,workout);
   save();
   if (redraw) render();
 }
@@ -418,12 +475,14 @@ function saveWorkout(workout, redraw = true) {
 function workoutAction(data) {
   const entry = editDay(selected);
   if (data.workoutAction === 'start') {
-    const plan = workoutPlan(selected,week(selected));
+    const selection = selectedPlan(selected);
+    const {plan} = selection;
+    if (!plan || entry.workout || (selection.loading && navigator.onLine)) return;
     const last = Object.keys(db.days).filter(date => isDate(date) && date < selected).sort().reverse()
-      .map(date => db.days[date].workout).find(workout => workout?.title === plan.title);
-    entry.workout ||= createWorkout(plan,strengthHistory(db.days,selected),last);
-    if (selected === today && !entry.tasks.lift?.done) entry.workout.startedAt ||= Date.now();
-    if (entry.tasks.lift?.done) finishWorkout(entry.workout,null);
+      .map(date => db.days[date].workout).find(workout => workout?.title === plan.title &&
+        workout.planSnapshot?.source !== 'sheet');
+    entry.workout = startTraining(selected,selection,strengthHistory(db.days,selected),Date.now(),last);
+    if (entry.tasks.lift?.done) finishWorkout(entry.workout,Date.now());
     saveWorkout(entry.workout);
     openExercise(0);
     return;
@@ -435,8 +494,29 @@ function workoutAction(data) {
   switch (data.workoutAction) {
     case 'finish': updateLiftCompletion(entry,true); return;
     case 'reopen': updateLiftCompletion(entry,false); return;
+    case 'clear-rest': delete workout.restUntil; break;
+    case 'start-activity':
+      if (timedBlock(block)) block.activity.startedAt ||= Date.now();
+      break;
+    case 'finish-activity':
+      if (timedBlock(block) && block.activity.completedAt == null) {
+        const now = Date.now();
+        if (block.activity.durationSeconds === null && block.activity.startedAt == null) {
+          document.querySelector(`[data-activity-duration][data-block="${index}"]`)?.focus();
+          return;
+        }
+        block.activity.durationSeconds ??= Math.max(0,Math.floor((now-block.activity.startedAt)/1000));
+        block.activity.completedAt = now;
+      }
+      break;
+    case 'undo-activity':
+      if (timedBlock(block)) {
+        delete block.activity.completedAt;
+        delete block.activity.startedAt;
+      }
+      break;
     case 'next': {
-      const next = workout.blocks.findIndex((item,i) => i > index && !item.retired && !item.skipped);
+      const next = nextTrainingBlock(workout,index);
       if (next >= 0) {
         document.getElementById('exercise-' + index).open = false;
         openExercise(next);
@@ -448,10 +528,21 @@ function workoutAction(data) {
       return;
     }
     case 'remove': block.rows.splice(Number(data.row),1); break;
+    case 'adjust': {
+      const row = block?.rows[Number(data.row)];
+      const key = data.key;
+      if (!row || !['load','reps'].includes(key)) return;
+      const step = key === 'load' ? (block.exercise.unit === 'kg' ? 1 : 2.5) : 1;
+      const current = row[key] ?? 0;
+      row[key] = Math.min(key === 'load' ? 10000 : 1000,Math.max(key === 'load' ? 0 : 1,current + (data.direction === 'up' ? step : -step)));
+      delete row.suggestion;
+      break;
+    }
     case 'copy': {
       const row = block.rows[Number(data.row)];
       const previous = block.rows.slice(0,Number(data.row)).findLast(item => row.kind === item.kind);
-      if (previous) Object.assign(row,{load:previous.load,reps:previous.reps,done:false});
+      if (previous) Object.assign(row,{load:previous.load,reps:previous.reps,done:false,
+        suggestion:workout.sessionId ? 'Previous set' : undefined,completedAt:undefined});
       break;
     }
     case 'warm': addWorkoutSet(block,'warm'); break;
@@ -569,6 +660,7 @@ document.addEventListener('click', async event => {
     return;
   }
   if (data.workoutAction) { workoutAction(data); return; }
+  if (isDate(data.trainingDate)) { openTraining(data.trainingDate); return; }
   if (isDate(data.workoutDate)) { openActivity('lift',data.workoutDate); return; }
   if (isDate(data.weighDate)) { openWeighIn(data.weighDate); return; }
   if (data.openWeightDate !== undefined) {
@@ -597,6 +689,7 @@ document.addEventListener('click', async event => {
     delete db.body[kind][date];
     save(); render(); return;
   }
+  if (data.view === 'training') { openTraining(selected); return; }
   if (data.view) { view = data.view; if (view === 'today') selected = today; render(); scrollTo(0,0); }
   if (isDate(data.date)) { view = 'today'; selected = data.date; render(); scrollTo(0,0); }
   if (data.previousBedtime !== undefined) openActivity('bedtime', addDays(today,-1));
@@ -657,19 +750,33 @@ app.addEventListener('input', event => {
     return;
   }
   const workout = day(selected).workout;
+  if (workout && data.workoutNote !== undefined) {
+    workout.note = input.value;
+    saveWorkout(workout,false);
+    return;
+  }
+  if (workout && data.activityDuration !== undefined) {
+    const block = workout.blocks[Number(data.block)];
+    const value = measuredNumber(input.value,86400);
+    block.activity.durationSeconds = Number.isInteger(value) ? value : null;
+    saveWorkout(workout,false);
+    return;
+  }
   if (data.setValue && workout) {
     const row = workout.blocks[Number(data.block)].rows[Number(data.row)];
     const key = data.setValue;
     const maximum = key === 'load' ? 10000 : key === 'rir' ? 20 : 1000;
     const value = measuredNumber(input.value,maximum,key === 'reps' ? 1 : 0);
     row[key] = key !== 'load' && !Number.isInteger(value) ? null : value;
+    delete row.suggestion;
+    input.closest('.workout-set').querySelector('[data-set-suggestion]')?.remove();
     saveWorkout(workout,false);
     return;
   }
   if (workout && (data.exerciseNote !== undefined || data.skipReason !== undefined)) {
     const block = workout.blocks[Number(data.exerciseNote ?? data.skipReason)];
     block[data.exerciseNote !== undefined ? 'note' : 'skipReason'] = input.value;
-    save();
+    saveWorkout(workout,false);
     return;
   }
   if (input.dataset.note) {
@@ -754,7 +861,24 @@ app.addEventListener('submit', event => {
     const workout = day(selected).workout;
     if (!workout || !Object.hasOwn(loads,values.mode) || !units.includes(values.unit)) return;
     const index = Number(data.exerciseForm);
+    const exercise = workout.blocks[index].exercise;
+    if (!values.name.trim() && exercise.prescribedId && exercise.id !== exercise.prescribedId &&
+        !exercise.id.startsWith('custom:')) {
+      values.name = exercise.name;
+      values.exerciseId = exercise.id;
+    }
     const next = changeExercise(workout,index,values,strengthHistory(db.days,selected));
+    if (next !== index) document.getElementById('exercise-' + index).open = false;
+    saveWorkout(workout); openExercise(next);
+  }
+  if (data.libraryForm !== undefined) {
+    event.preventDefault();
+    const workout = day(selected).workout;
+    const index = Number(data.libraryForm);
+    const id = new FormData(form).get('exerciseId');
+    const option = feed.library().find(item => item.id === id && item.active && !item.timed);
+    if (!workout?.blocks[index] || !option) return;
+    const next = substituteTrainingExercise(workout,index,option,strengthHistory(db.days,selected));
     if (next !== index) document.getElementById('exercise-' + index).open = false;
     saveWorkout(workout); openExercise(next);
   }
@@ -828,6 +952,11 @@ app.addEventListener('change', async event => {
       return;
     }
     if (row.done && selected === today && !workout.result) workout.startedAt ||= Date.now();
+    if (workout.sessionId) {
+      if (row.done) row.completedAt ||= Date.now();
+      else delete row.completedAt;
+      if (!workout.result) restAfterSet(workout,block,row,Date.now());
+    }
     saveWorkout(workout); return;
   }
   if (data.setValue && workout) {
@@ -846,6 +975,7 @@ app.addEventListener('change', async event => {
     saveWorkout(workout); return;
   }
   if (data.datePicker !== undefined && isDate(value)) { selected = value; render(); return; }
+  if (data.trainingPicker !== undefined && isDate(value)) { openTraining(value); return; }
   if ((data.gymSlot !== undefined && Object.hasOwn(gymSlots,value)) || (data.gymTime !== undefined && (!value || isTime(value)))) {
     const entry = editDay(selected);
     if (data.gymSlot !== undefined) entry.gymSlot = value;
@@ -961,12 +1091,18 @@ function resume() {
     render();
   }
   void push.synchronize();
+  refreshTraining();
+  updateTrainingClocks();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
 window.addEventListener('online', resume);
+window.addEventListener('offline', refreshTraining);
 window.addEventListener('pageshow', resume);
 window.addEventListener('popstate', () => activityLink());
-window.addEventListener('storage', event => { if (event.key === storageKey) { load(); render(); } });
+window.addEventListener('storage', event => {
+  if (event.key === storageKey) { load(); render(); }
+  if (event.key === 'form-notification-token') refreshTraining();
+});
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (view === 'settings') void diagnostics.refreshVersion();
@@ -976,7 +1112,23 @@ if ('serviceWorker' in navigator) {
   });
   navigator.serviceWorker.register('./sw.js', {updateViaCache:'none'}).catch(() => {});
 }
-setInterval(() => { if (!document.hidden && localClock().date !== today) resume(); }, 60000);
+setInterval(() => {
+  if (document.hidden) return;
+  if (localClock().date !== today) resume();
+  else refreshTraining();
+}, 60000);
+function updateTrainingClocks() {
+  if (document.hidden || view !== 'training') return;
+  const workout = day(selected).workout;
+  if (!workout) return;
+  const rest = app.querySelector('[data-rest-clock]');
+  if (rest) rest.textContent = clockLabel(Math.max(0,Math.ceil((workout.restUntil-Date.now())/1000)));
+  for (const elapsed of app.querySelectorAll('[data-activity-clock]')) {
+    const index = Number(elapsed.closest('details').id.slice('exercise-'.length));
+    elapsed.textContent = clockLabel(Math.max(0,Math.floor((Date.now()-workout.blocks[index].activity.startedAt)/1000)));
+  }
+}
+setInterval(updateTrainingClocks,1000);
 render();
 activityLink();
 resume();

@@ -51,9 +51,10 @@ nav {
   border-top: 1px solid #dddeda;
   display: flex;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
 }
+nav button { padding-inline: 8px; }
 progress { width: 100%; accent-color: #32634d; }
 .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
@@ -98,6 +99,16 @@ th:first-child { text-align: left; }
 .set-fields input { display: block; width: 100%; }
 .set-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .workout-set .actions { margin-top: 0; }
+.training-week { padding: 0; list-style: none; }
+.training-week li { margin: 5px 0; }
+.training-week button { display: flex; justify-content: space-between; gap: 8px; text-align: left; width: 100%; }
+.training-week button[aria-current=date] { background: #e9efe9; border-color: #32634d; }
+.exercise-group { border-left: 2px solid #ccd9ce; padding-left: 10px; margin: 12px 0; }
+.exercise-group h3 { margin: 0; color: #32634d; }
+.set-adjust { display: flex; gap: 4px; }
+.set-adjust button { flex: 1; padding-inline: 3px; min-width: 0; }
+[data-set-suggestion] { display: block; font-weight: normal; }
+[data-rest-timer] { position: sticky; top: 4px; z-index: 1; background: #edf4ed; border-radius: 9px; padding: 6px 10px; }
 .measurement-record { border-top: 1px solid #e7ebe6; margin-top: 10px; }
 #body-composition dd small { display: block; }
 #body-composition input[type=file] { display: block; width: 100%; margin-top: 4px; }
