@@ -7,7 +7,7 @@ import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements,
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
 import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
 import {strengthView, workoutLog} from './training-view.mjs';
-import {trainingDiagnostics} from './training-diagnostics.mjs';
+import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.4-diagnostics.3';
 import {compositionValue, measuredNumber, newInBodyRecords, parseInBody} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
 import {compositionSection, readComposition} from './inbody-view.mjs';
@@ -16,7 +16,7 @@ import {defaultHydrationTarget, hydrationAmount, hydrationEntry, hydrationHistor
 
 const storageKey = 'form-v1';
 const app = document.getElementById('app');
-const diagnostics = trainingDiagnostics();
+const diagnostics = trainingDiagnostics(new URL(import.meta.url).searchParams.get('v') ?? 'Unversioned');
 const dateMs = 86400000;
 function read() {
   try { return JSON.parse(localStorage.getItem(storageKey)) || {}; } catch { return {}; }
@@ -364,6 +364,7 @@ function render() {
     if (details) details.open = true;
   }
   push.status();
+  if (view === 'settings') void diagnostics.refreshVersion();
 }
 
 function openActivity(id, date) {
@@ -610,6 +611,7 @@ document.addEventListener('click', async event => {
   if (data.action === 'deregister') void push.disable();
   if (data.action === 'run-training-diagnostics') void diagnostics.run();
   if (data.action === 'copy-training-diagnostics') void diagnostics.copy();
+  if (data.action === 'force-training-update') void diagnostics.forceUpdate();
   if (data.action === 'export') exportHistory();
   if (data.action === 'suggest-reminders' || data.action === 'original-reminders') {
     if (data.action === 'suggest-reminders') db.reminders = useSuggestedReminders(settings(),db.mealTimes);
@@ -966,6 +968,9 @@ window.addEventListener('pageshow', resume);
 window.addEventListener('popstate', () => activityLink());
 window.addEventListener('storage', event => { if (event.key === storageKey) { load(); render(); } });
 if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (view === 'settings') void diagnostics.refreshVersion();
+  });
   navigator.serviceWorker.addEventListener('message', event => {
     if (event.data?.type === 'FORM_ACTIVITY') activityLink(event.data.url);
   });

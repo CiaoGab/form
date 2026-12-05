@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {checkTrainingEndpoints} from '../training-diagnostics.mjs';
+import {checkTrainingEndpoints, refreshApp} from '../training-diagnostics.mjs';
 
 const deviceToken = 'fixture-device-token';
 const revision = 'abc123456789';
@@ -47,12 +47,69 @@ test('diagnostics reads all six routes and validates the Apps Script data.exerci
     assert.equal(options.redirect, 'error');
     assert.equal(options.cache, 'no-store');
   }
-  assert.deepEqual(results[2].workout, {
+  const {responseStructure, ...summary} = results[2].workout;
+  assert.deepEqual(summary, {
     titleMatches: true, blockCount: 9, historicalPerformance: true,
     blockTypes: {strength: 7, cardio: 1, mobility: 1},
+    blockPath: '$.data.exercises',
     fingerprint: createHash('sha256').update(revision).digest('hex'),
   });
+  assert.ok(responseStructure.arrays.includes('$.data.exercises · length 9 · strength × 7, cardio × 1, mobility × 1'));
   assert.doesNotMatch(JSON.stringify(results), /fixture-device-token|abc123456789/);
+});
+
+test('unknown response paths are reported without changing validation or returning workout data', async t => {
+  const data = {
+    ...appsScriptWorkout.data,
+    exercises: undefined,
+    resolved: {rows: workout.blocks},
+    detail: {'person@example.test': {notes: 'Private workout note', weight: 187.125}},
+  };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ok: true, data}));
+  const result = (await checkTrainingEndpoints(deviceToken))[2];
+  assert.equal(result.pass, false);
+  assert.equal(result.workout.blockPath, null);
+  assert.ok(result.workout.responseStructure.arrays.includes('$.data.resolved.rows · length 9 · strength × 7, cardio × 1, mobility × 1'));
+  assert.ok(result.workout.responseStructure.shape.includes('$.data.detail[redacted].notes · string'));
+  assert.doesNotMatch(JSON.stringify(result), /person@example|Private workout note|187\.125|incline-db-press|abc123456789/);
+});
+
+test('Force App Update waits for the new controller and reloads the same app URL', async () => {
+  const serviceWorker = Object.assign(new EventTarget(), {controller: new EventTarget()});
+  const candidate = Object.assign(new EventTarget(), {state: 'installing'});
+  const navigation = [];
+  let updated = false;
+  serviceWorker.getRegistration = async () => ({
+    installing: candidate,
+    update: async () => { updated = true; },
+  });
+  const completion = refreshApp(serviceWorker, {
+    href: 'https://example.test/form/?activity=lift#workout',
+    replace: url => navigation.push(url),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(updated, true);
+  candidate.state = 'activated';
+  candidate.dispatchEvent(new Event('statechange'));
+  assert.equal(navigation.length, 0);
+  serviceWorker.controller = candidate;
+  serviceWorker.dispatchEvent(new Event('controllerchange'));
+  await completion;
+  assert.equal(navigation.length, 1);
+  const next = new URL(navigation[0]);
+  assert.equal(next.origin + next.pathname, 'https://example.test/form/');
+  assert.equal(next.searchParams.get('activity'), 'lift');
+  assert.match(next.searchParams.get('form-update'), /^\d+$/);
+  assert.equal(next.hash, '#workout');
+});
+
+test('a service worker update failure leaves the current page open', async () => {
+  const serviceWorker = {getRegistration: async () => ({
+    update: async () => { throw new Error('offline'); },
+  })};
+  await assert.rejects(refreshApp(serviceWorker, {
+    replace: () => assert.fail('unexpected navigation'),
+  }), /offline/);
 });
 
 test('nine exercises fail when the modality mix is wrong or unclassified', async t => {

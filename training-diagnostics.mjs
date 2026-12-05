@@ -47,12 +47,61 @@ function validBlockMix(count, types) {
   return count === 9 && types.strength === 7 && types.cardio === 1 && types.mobility === 1;
 }
 
+function describeResponse(data) {
+  const shape = new Map();
+  const arrays = new Map();
+  let truncated = false;
+  let visits = 0;
+  const valueType = value => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+
+  function visit(value, path, depth) {
+    if (++visits > 240 || depth > 8) { truncated = true; return; }
+    const type = valueType(value);
+    if (!shape.has(path)) shape.set(path, new Set());
+    shape.get(path).add(type);
+    if (type === 'array') {
+      const counts = new Map();
+      for (const item of value.slice(0, 250)) {
+        const label = blockType(item) ?? valueType(item);
+        counts.set(label, (counts.get(label) ?? 0) + 1);
+      }
+      const types = [...counts].map(([label, count]) => `${label} × ${count}`).join(', ');
+      const summary = `${path} · length ${value.length}${types ? ` · ${types}` : ''}` +
+        (value.length > 250 ? ' (first 250 items classified)' : '');
+      if (!arrays.has(path)) arrays.set(path, new Set());
+      arrays.get(path).add(summary);
+      for (const index of new Set([0, Math.floor(value.length / 2), value.length - 1])) {
+        if (value.length) visit(value[index], path + '[*]', depth + 1);
+      }
+    } else if (type === 'object') {
+      const entries = Object.entries(value);
+      for (const [key, child] of entries.slice(0, 40)) {
+        const safe = /^[A-Za-z_][A-Za-z_0-9]{0,39}$/.test(key) &&
+          !/token|secret|password|credential|auth|cookie|api.?key/i.test(key);
+        visit(child, path + (safe ? '.' + key : '[redacted]'), depth + 1);
+      }
+      if (entries.length > 40) truncated = true;
+    }
+  }
+
+  visit(data, '$', 0);
+  return {
+    arrays: [...arrays.values()].flatMap(lines => [...lines]),
+    shape: [...shape].map(([path, types]) => `${path} · ${[...types].join(' | ')}`),
+    truncated,
+  };
+}
+
 async function inspectWorkout(data) {
   const plan = data.data?.workout ?? data.workout ?? data.data ?? data;
+  const planPath = data.data?.workout != null ? '$.data.workout' : data.workout != null ? '$.workout'
+    : data.data != null ? '$.data' : '$';
   const entries = [...fields(plan)];
   const responseFields = [...fields(data)];
-  const blocks = [data.data?.exercises, plan.exercises, plan.blocks, plan.trainingBlocks, plan.workoutBlocks]
-    .find(Array.isArray);
+  const [blockPath, blocks] = [
+    ['$.data.exercises', data.data?.exercises],
+    ...['exercises', 'blocks', 'trainingBlocks', 'workoutBlocks'].map(key => [planPath + '.' + key, plan[key]]),
+  ].find(([, value]) => Array.isArray(value)) ?? [];
   const blockTypes = {strength: 0, cardio: 0, mobility: 0};
   for (const block of blocks ?? []) {
     const type = blockType(block);
@@ -73,6 +122,8 @@ async function inspectWorkout(data) {
     titleMatches: entries.some(([key, value]) => /^(name|title|(workout|plan)(name|title))$/.test(key) && value === workoutName),
     blockCount: blocks?.length ?? null,
     blockTypes,
+    blockPath: blockPath ?? null,
+    responseStructure: describeResponse(data),
     historicalPerformance,
     fingerprint: digest ? Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') : null,
   };
@@ -130,19 +181,87 @@ function workoutLines({titleMatches, blockCount, blockTypes, historicalPerforman
   ];
 }
 
-function reportText(results) {
+function structureLines({blockPath, responseStructure}) {
+  return [
+    `Training block array used by validation: ${blockPath ?? 'Unavailable'}`,
+    'Arrays in response',
+    ...(responseStructure.arrays.length ? responseStructure.arrays : ['None observed']),
+    'Field paths and value types',
+    ...responseStructure.shape,
+    ...(responseStructure.truncated ? ['Structure limited to a bounded sample.'] : []),
+  ];
+}
+
+function reportText(results, versions) {
   const workout = results.find(result => result.route === 'workout').workout;
-  return ['FORM Training API Diagnostics', `Workout date: ${workoutDate}`,
+  return ['FORM Training API Diagnostics', ...versions, `Workout date: ${workoutDate}`,
     ...results.map(({route, pass, detail}) => `/training/${route}: ${pass ? 'PASS' : 'FAIL'} · ${detail}`),
-    ...(workout ? workoutLines(workout) : []),
+    ...(workout ? [...workoutLines(workout), ...structureLines(workout)] : []),
   ].join('\n');
 }
 
-export function trainingDiagnostics() {
+export async function refreshApp(serviceWorker, appLocation) {
+  const registration = await serviceWorker.getRegistration();
+  if (!registration) throw new Error('Missing app service worker');
+  await registration.update();
+  const candidate = registration.installing ?? registration.waiting ?? registration.active;
+  if (!candidate) throw new Error('Missing app service worker');
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => finish(new Error('App update timed out')), 20000);
+    function finish(error) {
+      clearTimeout(timeout);
+      candidate.removeEventListener('statechange', check);
+      serviceWorker.removeEventListener('controllerchange', check);
+      if (error) reject(error); else resolve();
+    }
+    function check() {
+      if (candidate.state === 'redundant') finish(new Error('App worker could not activate'));
+      else if (candidate.state === 'activated' && serviceWorker.controller === candidate) finish();
+    }
+    candidate.addEventListener('statechange', check);
+    serviceWorker.addEventListener('controllerchange', check);
+    check();
+  });
+  const url = new URL(appLocation.href);
+  url.searchParams.set('form-update', String(Date.now()));
+  appLocation.replace(url.href);
+}
+
+function readWorkerVersion(controller) {
+  if (!controller) return Promise.resolve('No active controller');
+  return new Promise(resolve => {
+    const {port1, port2} = new MessageChannel();
+    const timeout = setTimeout(() => finish('Unavailable (worker did not report a version)'), 1500);
+    function finish(version) {
+      clearTimeout(timeout);
+      port1.close();
+      resolve(version);
+    }
+    port1.onmessage = ({data}) => finish(/^form-v[\w.-]{1,60}$/.test(data?.cache ?? '') ? data.cache : 'Unavailable');
+    try { controller.postMessage({type: 'FORM_DIAGNOSTICS_VERSION'}, [port2]); }
+    catch { finish('Unavailable'); }
+  });
+}
+
+export function trainingDiagnostics(frontendVersion) {
   let running = false;
+  let updating = false;
   let results;
   let status = '';
+  let workerVersion = 'Checking…';
+  const diagnosticVersion = new URL(import.meta.url).searchParams.get('v') ?? 'Unversioned';
   const statusNode = () => document.getElementById('training-diagnostics-status');
+  const versions = () => [`Frontend: ${frontendVersion}`, `Diagnostics: ${diagnosticVersion}`, `Service worker cache: ${workerVersion}`];
+
+  async function refreshVersion() {
+    const serviceWorker = navigator.serviceWorker;
+    const controller = serviceWorker?.controller;
+    const version = await readWorkerVersion(controller);
+    if (controller !== serviceWorker?.controller) return;
+    workerVersion = version;
+    const element = document.querySelector('[data-training-diagnostics-versions]');
+    if (element) element.textContent = versions().join(' · ');
+  }
 
   function resultMarkup() {
     if (!results) return '';
@@ -152,20 +271,24 @@ export function trainingDiagnostics() {
       <tbody>${results.map(({route, pass, detail}) => `<tr><th scope="row">/training/${route}</th>
         <td><strong>${pass ? 'PASS' : 'FAIL'}</strong><br><small>${esc(detail)}</small></td></tr>`).join('')}</tbody>
       </table>${workout ? `<h3>December 7, 2026 workout</h3>
-        <ul>${workoutLines(workout).map(line => `<li style="overflow-wrap:anywhere">${esc(line)}</li>`).join('')}</ul>` : ''}`;
+        <ul>${workoutLines(workout).map(line => `<li style="overflow-wrap:anywhere">${esc(line)}</li>`).join('')}</ul>
+        <details><summary>Sanitized workout response structure</summary>
+          <pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(structureLines(workout).join('\n'))}</pre>
+        </details>` : ''}`;
   }
 
   function update() {
     const section = document.getElementById('training-diagnostics');
     if (!section) return;
-    section.querySelector('[data-action="run-training-diagnostics"]').disabled = running;
-    section.querySelector('[data-action="copy-training-diagnostics"]').disabled = !results;
+    section.querySelector('[data-action="run-training-diagnostics"]').disabled = running || updating;
+    section.querySelector('[data-action="copy-training-diagnostics"]').disabled = !results || updating;
+    section.querySelector('[data-action="force-training-update"]').disabled = running || updating;
     statusNode().textContent = status;
     section.querySelector('[data-training-diagnostics-results]').innerHTML = resultMarkup();
   }
 
   async function run() {
-    if (running) return;
+    if (running || updating) return;
     results = undefined;
     let token;
     try { token = localStorage.getItem('form-notification-token'); } catch {}
@@ -188,7 +311,7 @@ export function trainingDiagnostics() {
 
   async function copy() {
     if (!results) return;
-    const text = reportText(results);
+    const text = reportText(results, versions());
     try {
       await navigator.clipboard.writeText(text);
       status = 'Test results copied.';
@@ -206,17 +329,34 @@ export function trainingDiagnostics() {
     }
   }
 
+  async function forceUpdate() {
+    if (running || updating) return;
+    updating = true;
+    status = 'Checking for an app update…';
+    update();
+    try { await refreshApp(navigator.serviceWorker, location); }
+    catch {
+      updating = false;
+      status = 'Could not update FORM. Check your connection and try again.';
+      update();
+    }
+  }
+
   return {
     html: () => `<article><details id="training-diagnostics">
       <summary><strong>Training API Diagnostics</strong></summary>
+      <p><small data-training-diagnostics-versions>${esc(versions().join(' · '))}</small></p>
       <div class="actions">
-        <button type="button" data-action="run-training-diagnostics" ${running ? 'disabled' : ''}>Run Training Tests</button>
-        <button type="button" data-action="copy-training-diagnostics" ${results ? '' : 'disabled'}>Copy Test Results</button>
+        <button type="button" data-action="run-training-diagnostics" ${running || updating ? 'disabled' : ''}>Run Training Tests</button>
+        <button type="button" data-action="copy-training-diagnostics" ${results && !updating ? '' : 'disabled'}>Copy Test Results</button>
+        <button type="button" data-action="force-training-update" ${running || updating ? 'disabled' : ''}>Force App Update</button>
       </div>
       <div id="training-diagnostics-status" role="status">${esc(status)}</div>
       <div data-training-diagnostics-results>${resultMarkup()}</div>
     </details></article>`,
     run,
     copy,
+    forceUpdate,
+    refreshVersion,
   };
 }

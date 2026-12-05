@@ -1,10 +1,11 @@
-const cacheName = 'form-v1.3.4-diagnostics.2';
+const version = '1.4-diagnostics.3';
+const cacheName = 'form-v' + version;
 const assets = [
-  './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs',
+  './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs?v=' + version,
   './fitness.mjs', './routine.mjs', './nutrition.mjs', './meal-view.mjs', './notifications.mjs',
   './supplements.mjs', './supplement-view.mjs',
   './training.mjs', './training-view.mjs', './body.mjs', './body-view.mjs', './inbody-view.mjs', './chart.mjs', './cardio.mjs', './hydration.mjs',
-  './training-diagnostics.mjs',
+  './training-diagnostics.mjs?v=' + version,
 ];
 const activities = ['wake','cardio','mobility','work','lift','steps','sleep','breakfast','smoothie','snack','dinner','dessert','morning','review','fuel','inbody'];
 
@@ -27,6 +28,12 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(event.request).catch(() => caches.match('./index.html', {cacheName})));
   } else {
     event.respondWith(caches.match(event.request, {cacheName}).then(response => response || fetch(event.request)));
+  }
+});
+
+self.addEventListener('message', event => {
+  if (event.data?.type === 'FORM_DIAGNOSTICS_VERSION') {
+    event.ports[0]?.postMessage({cache: cacheName});
   }
 });
 
