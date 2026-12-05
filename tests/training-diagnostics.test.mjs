@@ -8,15 +8,31 @@ const revision = 'abc123456789';
 const workout = {
   name: 'Upper A — Strength',
   revisionHash: revision,
-  blocks: Array.from({length: 9}, (_, index) => ({
-    id: index + 1,
-    history: index === 0 ? [{sets: [{load: 90, reps: 12, rir: 8}]}] : [],
-  })),
+  blocks: [
+    {exerciseId: 'incline-db-press', history: [{sets: [{load: 90, reps: 12, rir: 8}]}]},
+    {exerciseId: 'chest-supported-row'},
+    {exerciseId: 'wide-grip-pulldown'},
+    {exerciseId: 'cable-fly'},
+    {exerciseId: 'cable-lateral-raise'},
+    {exerciseId: 'rope-pushdown'},
+    {exerciseId: 'incline-db-curl'},
+    {exerciseId: 'moderate-cardio'},
+    {exerciseId: 'upper-mobility'},
+  ],
+};
+const appsScriptWorkout = {
+  ok: true,
+  data: {
+    date: '2026-12-07',
+    workoutName: workout.name,
+    revisionHash: revision,
+    exercises: workout.blocks,
+  },
 };
 
-test('diagnostics reads all six routes with the existing bearer credential and reports the workout fingerprint', async t => {
+test('diagnostics reads all six routes and validates the Apps Script data.exercises payload', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async url => Response.json(
-    url.endsWith('/workout') ? {ok: true, data: {workout}} : {ok: true},
+    url.endsWith('/workout') ? appsScriptWorkout : {ok: true},
   ));
   const results = await checkTrainingEndpoints(deviceToken);
   assert.deepEqual(results.map(({route, pass}) => [route, pass]), [
@@ -33,9 +49,29 @@ test('diagnostics reads all six routes with the existing bearer credential and r
   }
   assert.deepEqual(results[2].workout, {
     titleMatches: true, blockCount: 9, historicalPerformance: true,
+    blockTypes: {strength: 7, cardio: 1, mobility: 1},
     fingerprint: createHash('sha256').update(revision).digest('hex'),
   });
   assert.doesNotMatch(JSON.stringify(results), /fixture-device-token|abc123456789/);
+});
+
+test('nine exercises fail when the modality mix is wrong or unclassified', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  const variations = [
+    [{exercise: {id: 'steady-cardio', muscleGroup: 'Cardio'}}, {strength: 7, cardio: 2, mobility: 0}],
+    [{exerciseId: 'unknown-activity'}, {strength: 7, cardio: 1, mobility: 0}],
+  ];
+  for (const [last, expected] of variations) {
+    const exercises = [...workout.blocks.slice(0, -1), last];
+    fetch.mock.mockImplementation(async () => Response.json({
+      ...appsScriptWorkout, data: {...appsScriptWorkout.data, exercises, blocks: workout.blocks},
+    }));
+    const result = (await checkTrainingEndpoints(deviceToken))[2];
+    assert.equal(result.pass, false);
+    assert.equal(result.workout.blockCount, 9);
+    assert.deepEqual(result.workout.blockTypes, expected);
+    assert.equal(result.workout.historicalPerformance, true);
+  }
 });
 
 test('diagnostics reports a failed workout contract and a changed fingerprint for a different revision', async t => {

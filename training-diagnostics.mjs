@@ -3,6 +3,17 @@ import {esc} from './meal-view.mjs';
 const worker = 'https://form-notifications.ciaogab.workers.dev';
 const workoutDate = '2026-12-07';
 const workoutName = 'Upper A — Strength';
+const exerciseTypes = new Map([
+  ['incline-db-press', 'strength'],
+  ['chest-supported-row', 'strength'],
+  ['wide-grip-pulldown', 'strength'],
+  ['cable-fly', 'strength'],
+  ['cable-lateral-raise', 'strength'],
+  ['rope-pushdown', 'strength'],
+  ['incline-db-curl', 'strength'],
+  ['moderate-cardio', 'cardio'],
+  ['upper-mobility', 'mobility'],
+]);
 const endpoints = [
   ['health'],
   ['today', {}],
@@ -20,12 +31,33 @@ function* fields(value) {
   }
 }
 
+function blockType(block) {
+  const metadata = [...Object.entries(block ?? {}), ...Object.entries(block?.exercise ?? {})];
+  for (const [key, value] of metadata) {
+    if (!/^(type|category|kind|blocktype|exercisetype|musclegroup)$/.test(key.toLowerCase().replace(/[^a-z]/g, ''))) continue;
+    const type = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (type === 'strength' || type === 'cardio' || type === 'mobility') return type;
+  }
+  // Schedule additions and template rows can be identified by their Exercise Library IDs.
+  return [block?.exerciseId, block?.exercise_id, block?.exercise?.id, block?.exercise?.exerciseId, block?.id]
+    .map(id => exerciseTypes.get(id)).find(Boolean);
+}
+
+function validBlockMix(count, types) {
+  return count === 9 && types.strength === 7 && types.cardio === 1 && types.mobility === 1;
+}
+
 async function inspectWorkout(data) {
   const plan = data.data?.workout ?? data.workout ?? data.data ?? data;
   const entries = [...fields(plan)];
   const responseFields = [...fields(data)];
-  const blocks = plan.blocks ?? plan.trainingBlocks ?? plan.workoutBlocks ??
-    entries.find(([key, value]) => /^(blocks|trainingblocks|workoutblocks)$/.test(key) && Array.isArray(value))?.[1];
+  const blocks = [data.data?.exercises, plan.exercises, plan.blocks, plan.trainingBlocks, plan.workoutBlocks]
+    .find(Array.isArray);
+  const blockTypes = {strength: 0, cardio: 0, mobility: 0};
+  for (const block of blocks ?? []) {
+    const type = blockType(block);
+    if (type) blockTypes[type]++;
+  }
   const historicalPerformance = responseFields.some(([key, value]) =>
     /history|performance|previous|^last$|lastsession|lastperformed|lastlogged|lastsets|recentsets/.test(key) &&
     [...fields(value)].some(([field, metric]) =>
@@ -39,7 +71,8 @@ async function inspectWorkout(data) {
   const digest = revision ? await crypto.subtle.digest('SHA-256', new TextEncoder().encode(revision)) : null;
   return {
     titleMatches: entries.some(([key, value]) => /^(name|title|(workout|plan)(name|title))$/.test(key) && value === workoutName),
-    blockCount: Array.isArray(blocks) ? blocks.length : null,
+    blockCount: blocks?.length ?? null,
+    blockTypes,
     historicalPerformance,
     fingerprint: digest ? Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') : null,
   };
@@ -72,7 +105,8 @@ async function checkEndpoint(route, body, token) {
     if (route !== 'workout') return {route, pass: true, detail: 'HTTP ' + response.status};
 
     const workout = await inspectWorkout(data);
-    const pass = workout.titleMatches && workout.blockCount === 9 && workout.historicalPerformance && Boolean(workout.fingerprint);
+    const pass = workout.titleMatches && validBlockMix(workout.blockCount, workout.blockTypes) &&
+      workout.historicalPerformance && Boolean(workout.fingerprint);
     return {route, pass, detail: pass ? 'HTTP ' + response.status : 'Workout validation failed', workout};
   } catch (error) {
     return fail(abort.signal.aborted ? 'Request timed out' : error instanceof SyntaxError ? 'Invalid JSON response' : 'Could not complete request');
@@ -85,10 +119,12 @@ export function checkTrainingEndpoints(token) {
   return Promise.all(endpoints.map(([route, body]) => checkEndpoint(route, body, token)));
 }
 
-function workoutLines({titleMatches, blockCount, historicalPerformance, fingerprint}) {
+function workoutLines({titleMatches, blockCount, blockTypes, historicalPerformance, fingerprint}) {
+  const breakdown = `${blockTypes.strength} strength, ${blockTypes.cardio} cardio, ${blockTypes.mobility} mobility`;
   return [
     `Workout name: ${titleMatches ? 'PASS' : 'FAIL'} · Expected ${workoutName}`,
-    `Training blocks: ${blockCount === 9 ? 'PASS' : 'FAIL'} · ${blockCount ?? 'Unavailable'} of 9`,
+    `Training blocks: ${validBlockMix(blockCount, blockTypes) ? 'PASS' : 'FAIL'} · ${blockCount ?? 'Unavailable'} of 9` +
+      (blockCount === null ? '' : ` (${breakdown})`),
     `Historical performance: ${historicalPerformance ? 'PASS' : 'FAIL'}`,
     `Revision fingerprint: ${fingerprint ?? 'Unavailable'}`,
   ];

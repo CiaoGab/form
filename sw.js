@@ -1,4 +1,4 @@
-const cacheName = 'form-v1.3.4-diagnostics.1';
+const cacheName = 'form-v1.3.4-diagnostics.2';
 const assets = [
   './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs',
   './fitness.mjs', './routine.mjs', './nutrition.mjs', './meal-view.mjs', './notifications.mjs',
