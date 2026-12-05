@@ -1,19 +1,9 @@
 import {esc} from './meal-view.mjs';
+import {classifyWorkoutBlock, normalizeWorkout} from './workout-normalization.mjs?v=1.4-diagnostics.4';
 
 const worker = 'https://form-notifications.ciaogab.workers.dev';
 const workoutDate = '2026-12-07';
 const workoutName = 'Upper A — Strength';
-const exerciseTypes = new Map([
-  ['incline-db-press', 'strength'],
-  ['chest-supported-row', 'strength'],
-  ['wide-grip-pulldown', 'strength'],
-  ['cable-fly', 'strength'],
-  ['cable-lateral-raise', 'strength'],
-  ['rope-pushdown', 'strength'],
-  ['incline-db-curl', 'strength'],
-  ['moderate-cardio', 'cardio'],
-  ['upper-mobility', 'mobility'],
-]);
 const endpoints = [
   ['health'],
   ['today', {}],
@@ -22,26 +12,6 @@ const endpoints = [
   ['library', {}],
   ['schedule', {}],
 ];
-
-function* fields(value) {
-  if (!value || typeof value !== 'object') return;
-  for (const [key, child] of Object.entries(value)) {
-    yield [key.toLowerCase().replace(/[^a-z]/g, ''), child];
-    yield* fields(child);
-  }
-}
-
-function blockType(block) {
-  const metadata = [...Object.entries(block ?? {}), ...Object.entries(block?.exercise ?? {})];
-  for (const [key, value] of metadata) {
-    if (!/^(type|category|kind|blocktype|exercisetype|musclegroup)$/.test(key.toLowerCase().replace(/[^a-z]/g, ''))) continue;
-    const type = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    if (type === 'strength' || type === 'cardio' || type === 'mobility') return type;
-  }
-  // Schedule additions and template rows can be identified by their Exercise Library IDs.
-  return [block?.exerciseId, block?.exercise_id, block?.exercise?.id, block?.exercise?.exerciseId, block?.id]
-    .map(id => exerciseTypes.get(id)).find(Boolean);
-}
 
 function validBlockMix(count, types) {
   return count === 9 && types.strength === 7 && types.cardio === 1 && types.mobility === 1;
@@ -62,7 +32,7 @@ function describeResponse(data) {
     if (type === 'array') {
       const counts = new Map();
       for (const item of value.slice(0, 250)) {
-        const label = blockType(item) ?? valueType(item);
+        const label = classifyWorkoutBlock(item) ?? valueType(item);
         counts.set(label, (counts.get(label) ?? 0) + 1);
       }
       const types = [...counts].map(([label, count]) => `${label} × ${count}`).join(', ');
@@ -93,36 +63,21 @@ function describeResponse(data) {
 }
 
 async function inspectWorkout(data) {
-  const plan = data.data?.workout ?? data.workout ?? data.data ?? data;
-  const planPath = data.data?.workout != null ? '$.data.workout' : data.workout != null ? '$.workout'
-    : data.data != null ? '$.data' : '$';
-  const entries = [...fields(plan)];
-  const responseFields = [...fields(data)];
-  const [blockPath, blocks] = [
-    ['$.data.exercises', data.data?.exercises],
-    ...['exercises', 'blocks', 'trainingBlocks', 'workoutBlocks'].map(key => [planPath + '.' + key, plan[key]]),
-  ].find(([, value]) => Array.isArray(value)) ?? [];
+  const {workout, errors, blockPath, blockCount} = normalizeWorkout(data);
   const blockTypes = {strength: 0, cardio: 0, mobility: 0};
-  for (const block of blocks ?? []) {
-    const type = blockType(block);
-    if (type) blockTypes[type]++;
-  }
-  const historicalPerformance = responseFields.some(([key, value]) =>
-    /history|performance|previous|^last$|lastsession|lastperformed|lastlogged|lastsets|recentsets/.test(key) &&
-    [...fields(value)].some(([field, metric]) =>
-      /^(load|weight|loadlb|loadkg|weightlb|weightkg|reps|repetitions|rir)$/.test(field) &&
-      (typeof metric === 'number' || (typeof metric === 'string' && metric.trim() !== '')) &&
-      Number.isFinite(Number(metric))));
-  const revision = [...entries, ...responseFields].find(([key, value]) =>
-    /^(revision(hash|id)?|(plan|workout)(revision(hash|id)?|hash))$/.test(key) &&
-    typeof value === 'string' && /^[\w+/=-]{8,128}$/.test(value))?.[1];
+  for (const block of workout.blocks) blockTypes[block.type]++;
+  const historicalPerformance = workout.blocks.some(block => block.previousPerformance?.sets.some(
+    ({load, reps, rir}) => load !== null || reps !== null || rir !== null,
+  ));
+  const revision = /^[\w+/=-]{8,128}$/.test(workout.revision ?? '') ? workout.revision : null;
   // Fingerprint the opaque revision without exposing the upstream value.
   const digest = revision ? await crypto.subtle.digest('SHA-256', new TextEncoder().encode(revision)) : null;
   return {
-    titleMatches: entries.some(([key, value]) => /^(name|title|(workout|plan)(name|title))$/.test(key) && value === workoutName),
-    blockCount: blocks?.length ?? null,
+    titleMatches: workout.title === workoutName,
+    blockCount,
     blockTypes,
-    blockPath: blockPath ?? null,
+    blockPath,
+    validationErrors: errors.slice(0, 20),
     responseStructure: describeResponse(data),
     historicalPerformance,
     fingerprint: digest ? Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') : null,
@@ -156,7 +111,7 @@ async function checkEndpoint(route, body, token) {
     if (route !== 'workout') return {route, pass: true, detail: 'HTTP ' + response.status};
 
     const workout = await inspectWorkout(data);
-    const pass = workout.titleMatches && validBlockMix(workout.blockCount, workout.blockTypes) &&
+    const pass = workout.validationErrors.length === 0 && workout.titleMatches && validBlockMix(workout.blockCount, workout.blockTypes) &&
       workout.historicalPerformance && Boolean(workout.fingerprint);
     return {route, pass, detail: pass ? 'HTTP ' + response.status : 'Workout validation failed', workout};
   } catch (error) {
@@ -181,9 +136,10 @@ function workoutLines({titleMatches, blockCount, blockTypes, historicalPerforman
   ];
 }
 
-function structureLines({blockPath, responseStructure}) {
+function structureLines({blockPath, responseStructure, validationErrors}) {
   return [
     `Training block array used by validation: ${blockPath ?? 'Unavailable'}`,
+    ...validationErrors.map(({path, code, message}) => `${path} · ${code} · ${message}`),
     'Arrays in response',
     ...(responseStructure.arrays.length ? responseStructure.arrays : ['None observed']),
     'Field paths and value types',

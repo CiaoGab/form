@@ -7,7 +7,7 @@ import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements,
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
 import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
 import {strengthView, workoutLog} from './training-view.mjs';
-import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.4-diagnostics.3';
+import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.4-diagnostics.4';
 import {compositionValue, measuredNumber, newInBodyRecords, parseInBody} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
 import {compositionSection, readComposition} from './inbody-view.mjs';

@@ -1,4 +1,4 @@
-const version = '1.4-diagnostics.3';
+const version = '1.4-diagnostics.4';
 const cacheName = 'form-v' + version;
 const assets = [
   './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs?v=' + version,
@@ -6,6 +6,7 @@ const assets = [
   './supplements.mjs', './supplement-view.mjs',
   './training.mjs', './training-view.mjs', './body.mjs', './body-view.mjs', './inbody-view.mjs', './chart.mjs', './cardio.mjs', './hydration.mjs',
   './training-diagnostics.mjs?v=' + version,
+  './workout-normalization.mjs?v=' + version,
 ];
 const activities = ['wake','cardio','mobility','work','lift','steps','sleep','breakfast','smoothie','snack','dinner','dessert','morning','review','fuel','inbody'];
 

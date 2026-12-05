@@ -2,22 +2,28 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {checkTrainingEndpoints, refreshApp} from '../training-diagnostics.mjs';
+import {normalizeWorkout} from '../workout-normalization.mjs';
 
 const deviceToken = 'fixture-device-token';
 const revision = 'abc123456789';
+const strengthIds = ['incline-db-press', 'chest-supported-row', 'wide-grip-pulldown',
+  'cable-fly', 'cable-lateral-raise', 'rope-pushdown', 'incline-db-curl'];
 const workout = {
   name: 'Upper A — Strength',
   revisionHash: revision,
   blocks: [
-    {exerciseId: 'incline-db-press', history: [{sets: [{load: 90, reps: 12, rir: 8}]}]},
-    {exerciseId: 'chest-supported-row'},
-    {exerciseId: 'wide-grip-pulldown'},
-    {exerciseId: 'cable-fly'},
-    {exerciseId: 'cable-lateral-raise'},
-    {exerciseId: 'rope-pushdown'},
-    {exerciseId: 'incline-db-curl'},
-    {exerciseId: 'moderate-cardio'},
-    {exerciseId: 'upper-mobility'},
+    ...strengthIds.map((id, index) => ({
+      'Block ID': `upper-a-${index + 1}`, Order: String(index + 1), 'Exercise ID': id,
+      Sets: index < 4 ? 3 : 2, 'Min Reps': '6', 'Max Reps': '8', 'Target RIR': '4', 'Rest Seconds': '90',
+      Notes: `Pair ${index < 2 ? 'A' : index < 4 ? 'B' : 'C'}; Comfortable range`,
+      exercise: {'Exercise ID': id, 'Exercise Name': 'Fixture strength exercise',
+        'Muscle Group': 'Chest', 'Equipment': 'Dumbbells', 'Load Mode': 'dumbbell', Unit: 'lb',
+        Instructions: 'Fixture instruction', 'Alternative IDs': 'alternative-one; alternative-two', Active: 'TRUE'},
+      previousPerformance: index === 0 ? {date: '2026-11-30', sessionId: 'fixture-session',
+        sets: [{load: 90, reps: 12, rir: null, unit: 'lb', mode: 'dumbbell'}]} : null,
+    })),
+    {type: 'cardio', exerciseId: 'moderate-cardio', blockId: 'cardio-block', durationSeconds: 1200},
+    {type: 'mobility', exerciseId: 'upper-mobility', blockId: 'mobility-block', durationSeconds: 900},
   ],
 };
 const appsScriptWorkout = {
@@ -25,10 +31,65 @@ const appsScriptWorkout = {
   data: {
     date: '2026-12-07',
     workoutName: workout.name,
+    workoutId: 'upper-a',
     revisionHash: revision,
     exercises: workout.blocks,
   },
 };
+
+test('normalization preserves production prescription, nested exercise data, history and supersets/trisets', () => {
+  const result = normalizeWorkout(appsScriptWorkout);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.blockPath, '$.data.exercises');
+  assert.equal(result.blockCount, 9);
+  const {blocks, ...header} = result.workout;
+  assert.deepEqual(header, {id: 'upper-a', title: workout.name, date: '2026-12-07', revision});
+  const first = blocks[0];
+  assert.equal(first.id, 'upper-a-1');
+  assert.equal(first.exerciseId, 'incline-db-press');
+  assert.equal(first.type, 'strength');
+  assert.equal(first.order, 1);
+  assert.equal(first.notes, 'Pair A; Comfortable range');
+  assert.deepEqual(first.prescription, {sets: 3, minReps: 6, maxReps: 8, targetRir: 4, restSeconds: 90, durationSeconds: null});
+  assert.deepEqual(first.exercise, {id: 'incline-db-press', name: 'Fixture strength exercise', muscleGroup: 'Chest',
+    equipment: 'Dumbbells', loadMode: 'dumbbell', unit: 'lb', instructions: 'Fixture instruction',
+    alternativeIds: ['alternative-one', 'alternative-two'], active: true});
+  assert.deepEqual(first.previousPerformance, {date: '2026-11-30', sessionId: 'fixture-session',
+    sets: [{load: 90, reps: 12, rir: null, unit: 'lb', mode: 'dumbbell'}]});
+  assert.equal(blocks[1].previousPerformance, null);
+  assert.deepEqual(blocks[1].group, {id: 'A', type: 'superset', position: 2, size: 2});
+  assert.deepEqual(blocks[6].group, {id: 'C', type: 'triset', position: 3, size: 3});
+  assert.deepEqual(blocks.slice(7).map(block => [block.id, block.type, block.prescription.durationSeconds]),
+    [['cardio-block', 'cardio', 1200], ['mobility-block', 'mobility', 900]]);
+});
+
+test('normalization rejects unrecognized blocks and gives field-level errors for malformed records', () => {
+  const source = workout.blocks[0];
+  const result = normalizeWorkout({data: {exercises: [
+    null,
+    {Order: 1, Sets: 2, Notes: 'Other row'},
+    {...source, Sets: 'many'},
+    {...source, 'Min Reps': 12, 'Max Reps': 8, 'Rest Seconds': 'n/a',
+      previousPerformance: {sets: [{reps: 'bad'}, null]}},
+    {...source, 'Exercise ID': 'different-id', previousPerformance: {sets: null}},
+    {Order: 1, Sets: 1, exercise: {id: 'new-library-exercise', name: 'New exercise'}},
+    {type: 'cardio', exerciseId: 'new-cardio', Order: 0, Sets: 1, exercise: {id: 'new-cardio', name: 'New movement'}},
+  ]}});
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors.map(({path, code}) => [path, code]), [
+    ['$.data.exercises[0]', 'invalid_block'],
+    ['$.data.exercises[1]', 'unrecognized_block'],
+    ['$.data.exercises[2]', 'unrecognized_block'],
+    ['$.data.exercises[3].maxReps', 'invalid_rep_range'],
+    ['$.data.exercises[3].previousPerformance.sets[0].reps', 'invalid_number'],
+    ['$.data.exercises[3].previousPerformance.sets[1]', 'invalid_history_set'],
+    ['$.data.exercises[3].restSeconds', 'invalid_number'],
+    ['$.data.exercises[4].exercise.id', 'exercise_id_mismatch'],
+    ['$.data.exercises[4].previousPerformance.sets', 'invalid_history'],
+  ]);
+  assert.deepEqual(result.workout.blocks.slice(-2).map(({type}) => type), ['strength', 'cardio']);
+});
 
 test('diagnostics reads all six routes and validates the Apps Script data.exercises payload', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async url => Response.json(
@@ -52,6 +113,7 @@ test('diagnostics reads all six routes and validates the Apps Script data.exerci
     titleMatches: true, blockCount: 9, historicalPerformance: true,
     blockTypes: {strength: 7, cardio: 1, mobility: 1},
     blockPath: '$.data.exercises',
+    validationErrors: [],
     fingerprint: createHash('sha256').update(revision).digest('hex'),
   });
   assert.ok(responseStructure.arrays.includes('$.data.exercises · length 9 · strength × 7, cardio × 1, mobility × 1'));
