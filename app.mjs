@@ -7,6 +7,7 @@ import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements,
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
 import {addWorkoutSet, changeExercise, createWorkout, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
 import {strengthView, workoutLog} from './training-view.mjs';
+import {trainingDiagnostics} from './training-diagnostics.mjs';
 import {compositionValue, measuredNumber, newInBodyRecords, parseInBody} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
 import {compositionSection, readComposition} from './inbody-view.mjs';
@@ -15,6 +16,7 @@ import {defaultHydrationTarget, hydrationAmount, hydrationEntry, hydrationHistor
 
 const storageKey = 'form-v1';
 const app = document.getElementById('app');
+const diagnostics = trainingDiagnostics();
 const dateMs = 86400000;
 function read() {
   try { return JSON.parse(localStorage.getItem(storageKey)) || {}; } catch { return {}; }
@@ -315,6 +317,7 @@ function render() {
   if (view === 'settings') {
     app.innerHTML = `<h1>Settings</h1><label>Program start <input type="date" data-program-start value="${esc(db.start)}"></label>
       ${push.html(settings(), db.mealTimes)}
+      ${diagnostics.html()}
       ${hydrationSettings(hydrationTarget())}
       ${supplementSettings(db.supplementSettings)}
       ${grocerySection(today,db,supplementPlan)}${ingredientSettings(db.ingredients,ingredient)}
@@ -605,6 +608,8 @@ document.addEventListener('click', async event => {
   if (data.action === 'pair') void push.pair();
   if (data.action === 'test') void push.test();
   if (data.action === 'deregister') void push.disable();
+  if (data.action === 'run-training-diagnostics') void diagnostics.run();
+  if (data.action === 'copy-training-diagnostics') void diagnostics.copy();
   if (data.action === 'export') exportHistory();
   if (data.action === 'suggest-reminders' || data.action === 'original-reminders') {
     if (data.action === 'suggest-reminders') db.reminders = useSuggestedReminders(settings(),db.mealTimes);
