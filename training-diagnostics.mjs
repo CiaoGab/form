@@ -4,6 +4,8 @@ import {classifyWorkoutBlock, normalizeWorkout} from './workout-normalization.mj
 const worker = 'https://form-notifications.ciaogab.workers.dev';
 const workoutDate = '2026-12-07';
 const workoutName = 'Upper A — Strength';
+const writeProtectionRoute = 'session-sync';
+const writesDisabledCode = 'writes_disabled';
 const endpoints = [
   ['health'],
   ['today', {}],
@@ -11,6 +13,7 @@ const endpoints = [
   ['history', {exerciseId: 'incline-db-press'}],
   ['library', {}],
   ['schedule', {}],
+  [writeProtectionRoute, {}],
 ];
 
 function validBlockMix(count, types) {
@@ -95,18 +98,26 @@ async function checkEndpoint(route, body, token) {
       method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers,
       redirect: 'error', cache: 'no-store', signal: abort.signal,
     });
-    if (!response.ok) return fail(response.status === 401 ? 'HTTP 401 · Saved token rejected' : 'HTTP ' + response.status);
+    const writeProtection = route === writeProtectionRoute;
+    if (response.status === 401) return fail('HTTP 401 · Saved token rejected');
+    if (writeProtection && response.status !== 503) return fail(`HTTP ${response.status} · Expected HTTP 503`);
+    if (!writeProtection && !response.ok) return fail('HTTP ' + response.status);
 
     const data = await response.json();
-    if (!data || typeof data !== 'object' || data.ok === false || data.success === false ||
-        data.error || data.status === 'error' || (route === 'health' && data.ok !== true)) {
-      return fail('Unexpected response');
-    }
     const serialized = JSON.stringify(data);
     if (serialized.includes(JSON.stringify(token).slice(1, -1)) ||
         /"(?:api[_-]?key|form_api_key|device[_-]?token)"\s*:/i.test(serialized) ||
         [...response.headers].some(([key, value]) => /^(authorization|x-api-key)$/i.test(key) || value.includes(token))) {
       return fail('Response contained credential material');
+    }
+    if (writeProtection) {
+      return data?.error?.code === writesDisabledCode
+        ? {route, pass: true, detail: `HTTP 503 · ${writesDisabledCode}`}
+        : fail(`HTTP 503 · Expected ${writesDisabledCode}`);
+    }
+    if (!data || typeof data !== 'object' || data.ok === false || data.success === false ||
+        data.error || data.status === 'error' || (route === 'health' && data.ok !== true)) {
+      return fail('Unexpected response');
     }
     if (route !== 'workout') return {route, pass: true, detail: 'HTTP ' + response.status};
 
@@ -224,7 +235,8 @@ export function trainingDiagnostics(frontendVersion) {
     const workout = results.find(result => result.route === 'workout').workout;
     return `<table aria-label="Training endpoint results">
       <thead><tr><th scope="col">Endpoint</th><th scope="col">Result</th></tr></thead>
-      <tbody>${results.map(({route, pass, detail}) => `<tr><th scope="row">/training/${route}</th>
+      <tbody>${results.map(({route, pass, detail}) => `<tr><th scope="row">${route === writeProtectionRoute
+        ? `Worker write protection<br><small>/training/${route}</small>` : `/training/${route}`}</th>
         <td><strong>${pass ? 'PASS' : 'FAIL'}</strong><br><small>${esc(detail)}</small></td></tr>`).join('')}</tbody>
       </table>${workout ? `<h3>December 7, 2026 workout</h3>
         <ul>${workoutLines(workout).map(line => `<li style="overflow-wrap:anywhere">${esc(line)}</li>`).join('')}</ul>
@@ -254,7 +266,7 @@ export function trainingDiagnostics(frontendVersion) {
       return;
     }
     running = true;
-    status = 'Running six training checks…';
+    status = `Running ${endpoints.length} training checks…`;
     update();
     try {
       results = await checkTrainingEndpoints(token);

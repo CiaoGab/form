@@ -1,4 +1,4 @@
-const version = '1.5.2';
+const version = '1.5.3';
 const cacheName = 'form-v' + version;
 const assets = [
   './index.html', './manifest.json?v=' + version, './icon.png', './style.css?v=' + version, './app.mjs?v=' + version,

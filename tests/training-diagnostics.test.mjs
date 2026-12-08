@@ -91,20 +91,24 @@ test('normalization rejects unrecognized blocks and gives field-level errors for
   assert.deepEqual(result.workout.blocks.slice(-2).map(({type}) => type), ['strength', 'cardio']);
 });
 
-test('diagnostics reads all six routes and validates the Apps Script data.exercises payload', async t => {
-  const fetch = t.mock.method(globalThis, 'fetch', async url => Response.json(
-    url.endsWith('/workout') ? appsScriptWorkout : {ok: true},
-  ));
+test('diagnostics validates the six read routes and posts an empty authenticated write-protection probe', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/session-sync')) return Response.json({error: {code: 'writes_disabled'}}, {status: 503});
+    return Response.json(url.endsWith('/workout') ? appsScriptWorkout : {ok: true});
+  });
   const results = await checkTrainingEndpoints(deviceToken);
   assert.deepEqual(results.map(({route, pass}) => [route, pass]), [
     ['health', true], ['today', true], ['workout', true], ['history', true], ['library', true], ['schedule', true],
+    ['session-sync', true],
   ]);
-  const payloads = [undefined, {}, {date: '2026-12-07'}, {exerciseId: 'incline-db-press'}, {}, {}];
+  assert.equal(results.at(-1).detail, 'HTTP 503 · writes_disabled');
+  const payloads = [undefined, {}, {date: '2026-12-07'}, {exerciseId: 'incline-db-press'}, {}, {}, {}];
   for (const [index, {arguments: [url, options]}] of fetch.mock.calls.entries()) {
     assert.equal(url, 'https://form-notifications.ciaogab.workers.dev/training/' + results[index].route);
     assert.equal(options.method, index === 0 ? 'GET' : 'POST');
     assert.equal(options.body, JSON.stringify(payloads[index]));
     assert.equal(options.headers.Authorization, 'Bearer ' + deviceToken);
+    assert.equal(options.headers['Content-Type'], index === 0 ? undefined : 'application/json');
     assert.equal(options.redirect, 'error');
     assert.equal(options.cache, 'no-store');
   }
@@ -118,6 +122,25 @@ test('diagnostics reads all six routes and validates the Apps Script data.exerci
   });
   assert.ok(responseStructure.arrays.includes('$.data.exercises · length 9 · strength × 7, cardio × 1, mobility × 1'));
   assert.doesNotMatch(JSON.stringify(results), /fixture-device-token|abc123456789/);
+});
+
+test('write protection requires HTTP 503 and the fixed error code and discards reflected credentials', async t => {
+  const guarded = {error: {code: 'writes_disabled'}};
+  const cases = [
+    [Response.json(guarded, {status: 200}), 'HTTP 200 · Expected HTTP 503'],
+    [Response.json(guarded, {status: 401}), 'HTTP 401 · Saved token rejected'],
+    [Response.json({error: {code: deviceToken}}, {status: 503}), 'Response contained credential material'],
+    [Response.json(guarded, {status: 503, headers: {'x-debug': deviceToken}}), 'Response contained credential material'],
+    [Response.json({error: {code: 'upstream_unavailable'}}, {status: 503}), 'HTTP 503 · Expected writes_disabled'],
+    [new Response('invalid JSON', {status: 503}), 'Invalid JSON response'],
+  ];
+  for (const [response, detail] of cases) {
+    t.mock.method(globalThis, 'fetch', async url => url.endsWith('/session-sync') ? response : Response.json({ok: true}));
+    const result = (await checkTrainingEndpoints(deviceToken)).at(-1);
+    t.mock.restoreAll();
+    assert.deepEqual(result, {route: 'session-sync', pass: false, detail});
+    assert.doesNotMatch(JSON.stringify(result), /fixture-device-token|upstream_unavailable/);
+  }
 });
 
 test('unknown response paths are reported without changing validation or returning workout data', async t => {
@@ -227,6 +250,7 @@ test('diagnostics isolates failures and discards response text, thrown errors an
     [false, 'Response contained credential material'],
     [false, 'Could not complete request'],
     [true, 'HTTP 200'],
+    [false, 'HTTP 200 · Expected HTTP 503'],
   ]);
   assert.doesNotMatch(JSON.stringify(results), /fixture-device-token|fixture-upstream-key/);
 });
