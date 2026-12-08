@@ -7,7 +7,7 @@ import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements,
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
 import {addWorkoutSet, changeExercise, finishWorkout, fromKg, isPerformed, loads, mergeStrengthHistory, round, strengthHistory, toKg, workoutPlan, workoutSummary} from './training.mjs';
 import {clockLabel, completionLabel, historyOptions, strengthView, workoutFinishView, workoutLog} from './training-view.mjs';
-import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.5.1';
+import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.5.2';
 import {trainingFeed} from './training-feed.mjs';
 import {activityDurationSeconds, hasNewPlan, maxActivitySeconds, nextTrainingBlock, planSelection, queueWorkout, startTraining, substituteTrainingExercise, timedBlock} from './adaptive-training.mjs';
 import {planPreview, trainingOverview} from './adaptive-view.mjs';
@@ -881,6 +881,7 @@ document.addEventListener('click', async event => {
   }
   if (data.canaryAction==='submit') { void canary.submit(); return; }
   if (data.canaryAction==='copy') { void canary.copy(); return; }
+  if (data.canaryAction==='next') { void canary.next(); return; }
   if (data.openComposition !== undefined) { openComposition(view==='progress' ? today : selected); return; }
   if (data.inbodyImport !== undefined || data.inbodyCancel !== undefined) {
     if (data.inbodyImport !== undefined && inBodyPreview) {

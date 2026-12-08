@@ -1,5 +1,7 @@
 import {queueWorkout} from './adaptive-training.mjs';
 import {esc} from './meal-view.mjs';
+import {clockLabel} from './training-view.mjs';
+import {workoutSummary} from './training.mjs';
 import {trainingCanonicalJson, trainingSyncMaxBytes, validateTrainingSnapshot} from './training-sync-contract.mjs';
 import {recordTrainingAcknowledgement, trainingAcknowledgedSequence, trainingUploads} from './training-uploader.mjs';
 
@@ -9,7 +11,7 @@ const equal = (a,b) => trainingCanonicalJson(a) === trainingCanonicalJson(b);
 export function eligibleCanarySnapshots(db,storage) {
   return Object.entries(db.days ?? {}).flatMap(([date,day])=>{
     const workout = day?.workout;
-    if (!workout?.sessionId || workout.date!==date || !workout.finishedAt || !workout.result ||
+    if (!workout?.sessionId || workout.date!==date || !workout.finishedAt || workout.result!=='complete' ||
         trainingAcknowledgedSequence(storage,workout.sessionId)) return [];
     const existing = db.trainingOutbox?.entries?.[workout.sessionId];
     const sequence = existing?.sequence ?? (db.trainingOutbox?.sequences?.[workout.sessionId] ?? 0)+1;
@@ -19,8 +21,9 @@ export function eligibleCanarySnapshots(db,storage) {
       queueWorkout(temporary,copy,sequence-1);
       const entry = temporary.trainingOutbox.entries[workout.sessionId];
       if (!equal(copy,workout) || (existing && !equal(existing,entry)) ||
-          validateTrainingSnapshot(entry) || !entry.sets.some(set=>set.kind==='work') ||
-          !entry.activities.length || new TextEncoder().encode(JSON.stringify(entry)).length>trainingSyncMaxBytes) return [];
+          validateTrainingSnapshot(entry) ||
+          !(entry.sets.some(set=>set.kind==='work') || entry.activities.some(activity=>activity.completedAt!==null)) ||
+          new TextEncoder().encode(JSON.stringify(entry)).length>trainingSyncMaxBytes) return [];
       return [entry];
     } catch { return []; }
   }).sort((a,b)=>b.session.date.localeCompare(a.session.date));
@@ -61,10 +64,23 @@ function summary(entry) {
     count(entry.sets.length,'set','sets'),count(entry.activities.length,'activity','activities')].join(' · ');
 }
 
+function performanceSummary(performance) {
+  if (!performance) return [];
+  const {planned,completed,skipped,adherence,activitySeconds}=performance;
+  return [
+    `Completed working sets: ${completed} · ${planned} prescribed`,
+    `Skipped sets: ${skipped}`,
+    adherence==null ? '' : `Prescription adherence: ${adherence}%`,
+    `Actual cardio: ${clockLabel(activitySeconds.cardio)} · Mobility: ${clockLabel(activitySeconds.mobility)}`,
+  ].filter(Boolean);
+}
+
 function report(state) {
   const {entry,sha256,acks,message,verified} = state;
   return [
-    'FORM Production Sync Canary',summary(entry),`Session ID: ${entry.session.sessionId}`,
+    'FORM Production Sync Canary',summary(entry),`Workout status: ${entry.session.status}`,
+    ...performanceSummary(state.performance),
+    `Session ID: ${entry.session.sessionId}`,
     `Mutation ID: ${entry.mutationId}`,`Sequence: ${entry.sequence}`,
     `Plan revision: ${entry.session.planSnapshot.revision ?? '(none)'}`,`Snapshot SHA-256: ${sha256}`,
     `Matching acknowledgements: ${acks}`,`Revision and workout history: ${verified ? 'Verified' : 'Pending'}`,
@@ -89,7 +105,7 @@ export function productionCanary({storage,readDb,getToken,root,locks,send=reques
     const options = state?.attempted ? [] : eligibleCanarySnapshots(readDb(),storage);
     const paired = Boolean(getToken());
     return `<article data-production-canary><h2>Production Sync Canary</h2>
-      <p>Test one finished workout from this device. Automatic sync is off.</p>
+      <p>Test an approved completed workout from this device. Automatic sync is off.</p>
       ${!paired ? '<p>The saved device credential is required to submit.</p>' : ''}
       ${state?.attempted ? '' : options.length ? `<label>Workout
         <select data-canary-select ${busy ? 'disabled' : ''}>
@@ -97,10 +113,12 @@ export function productionCanary({storage,readDb,getToken,root,locks,send=reques
           ${options.map(entry=>`<option value="${esc(entry.session.sessionId)}" ${entry.session.sessionId===state?.entry.session.sessionId ? 'selected' : ''}>${esc(entry.session.date+' · '+entry.session.planSnapshot.title)}</option>`).join('')}
         </select></label>` : '<p>No eligible unsynchronized workouts on this device.</p>'}
       ${state ? `<p>${esc(summary(state.entry))}</p>
+        ${state.performance ? `<p><small>${performanceSummary(state.performance).map(esc).join('<br>')}</small></p>` : ''}
         <p><small>Snapshot SHA-256 <code style="overflow-wrap:anywhere">${esc(state.sha256)}</code></small></p>
         <div class="row">
           ${!state.verified ? `<button type="button" data-canary-action="submit" ${busy || !paired ? 'disabled' : ''}>${state.acks===2 ? 'Verify workbook' : state.attempted ? 'Retry selected workout' : 'Submit selected workout'}</button>` : ''}
           <button type="button" data-canary-action="copy" ${busy ? 'disabled' : ''}>Copy Test Results</button>
+          ${state.verified ? `<button type="button" data-canary-action="next" ${busy ? 'disabled' : ''}>Prepare next workout</button>` : ''}
         </div>` : ''}
       <p role="status">${esc(notice || state?.message || (state ? 'Waiting for production authorization for this snapshot.' : ''))}</p>
       ${state && showReport ? `<label>Test results <textarea data-canary-results rows="9" readonly>${esc(report(state))}</textarea></label>` : ''}
@@ -133,9 +151,17 @@ export function productionCanary({storage,readDb,getToken,root,locks,send=reques
       if (read()?.attempted) return;
       showReport=false;
       if (!id) { storage.removeItem(selectionKey); return; }
-      const entry = eligibleCanarySnapshots(readDb(),storage).find(item=>item.session.sessionId===id);
+      const db=readDb();
+      const entry = eligibleCanarySnapshots(db,storage).find(item=>item.session.sessionId===id);
       if (!entry) { notice='That workout is no longer eligible.'; return; }
-      write({entry,sha256:await digest(entry),acks:0});
+      write({entry,sha256:await digest(entry),acks:0,performance:workoutSummary(db.days[entry.session.date].workout)});
+    });
+  }
+  function next() {
+    return run(async ()=>{
+      if (!read()?.verified) return;
+      showReport=false;
+      storage.removeItem(selectionKey);
     });
   }
   function submit() {
@@ -196,5 +222,5 @@ export function productionCanary({storage,readDb,getToken,root,locks,send=reques
     render();
     root()?.querySelector('[data-canary-results]')?.select();
   }
-  return {html,select,submit,copy};
+  return {html,select,submit,copy,next};
 }
