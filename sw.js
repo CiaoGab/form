@@ -1,7 +1,7 @@
 const version = '1.5.0';
 const cacheName = 'form-v' + version;
 const assets = [
-  './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs?v=' + version,
+  './index.html', './manifest.json?v=' + version, './icon.png', './style.css?v=' + version, './app.mjs?v=' + version,
   './fitness.mjs', './routine.mjs', './nutrition.mjs', './meal-view.mjs', './notifications.mjs',
   './supplements.mjs', './supplement-view.mjs',
   './training.mjs', './training-view.mjs', './body.mjs', './body-view.mjs', './inbody-view.mjs', './chart.mjs', './cardio.mjs', './hydration.mjs',

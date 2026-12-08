@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#121416">
-  <link rel="manifest" href="manifest.json">
+  <link rel="manifest" href="manifest.json?v=1.5.0">
   <link rel="icon" href="icon.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=1.5.0">
   <title>FORM</title>
 </head>
 <body>
@@ -21,6 +21,41 @@
     <button type="button" data-view="history"><span aria-hidden="true">◷</span>History</button>
     <button type="button" data-view="settings"><span aria-hidden="true">⚙</span>Settings</button>
   </nav>
-  <script type="module" src="app.mjs?v=1.5.0"></script>
+  <script type="module" id="form-entry" data-module="./app.mjs?v=1.5.0" data-cache="form-v1.5.0">
+    const {module,cache}=document.getElementById('form-entry').dataset;
+    const workers=navigator.serviceWorker;
+    if (workers?.controller) {
+      await new Promise(resolve=>{
+        let channel;
+        const done=()=>{
+          clearTimeout(timeout);
+          channel?.port1.close();
+          workers.removeEventListener('controllerchange',check);
+          resolve();
+        };
+        const check=()=>{
+          channel?.port1.close();
+          if (!workers.controller) return;
+          channel=new MessageChannel();
+          channel.port1.onmessage=({data})=>{
+            if (data?.cache===cache) done();
+            else document.getElementById('app').textContent='Updating FORM…';
+          };
+          workers.controller.postMessage({type:'FORM_DIAGNOSTICS_VERSION'},[channel.port2]);
+        };
+        const timeout=setTimeout(done,12000);
+        workers.addEventListener('controllerchange',check);
+        check();
+        void workers.getRegistration().then(registration=>registration?.update()).catch(()=>{});
+      });
+    }
+    try {
+      await import(module);
+    } catch (error) {
+      document.getElementById('app').textContent='FORM could not load. Reload when connected to try again.';
+      workers?.addEventListener('controllerchange',()=>location.reload(),{once:true});
+      throw error;
+    }
+  </script>
 </body>
 </html>
