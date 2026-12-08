@@ -1,4 +1,4 @@
-import {timedBlock} from './adaptive-training.mjs';
+import {maxActivitySeconds, timedBlock} from './adaptive-training.mjs';
 import {isPerformed} from './training.mjs';
 
 export function workoutGroups(workout) {
@@ -65,19 +65,21 @@ export function workoutRound(workout,groups=workoutGroups(workout)) {
     ?? rounds.find(item=>item.pending) ?? rounds.at(-1);
 }
 
-export function adjacentWorkoutRound(workout,direction,pendingOnly=false) {
+export function adjacentWorkoutRound(workout,direction,pendingOnly=false,wrap=true) {
   const groups=workoutGroups(workout);
   const current=workoutRound(workout,groups);
   const rounds=locations(groups);
   const index=rounds.findIndex(item=>item.group===current?.group && item.round===current.round);
   if (!pendingOnly) return rounds[index+direction];
-  return [...rounds.slice(index+1),...rounds.slice(0,index)].find(item=>item.pending);
+  const following=rounds.slice(index+1).find(item=>item.pending);
+  return following ?? (wrap ? rounds.slice(0,index).find(item=>item.pending) : undefined);
 }
 
 export function selectWorkoutRound(workout,key,round) {
   const group=workoutGroups(workout).find(item=>item.key===key);
   if (!group || !Number.isInteger(round) || round<0 || round>=group.rounds) return false;
   workout.roundCursor={key,round};
+  workout.finishReview=false;
   clearRest(workout);
   return true;
 }
@@ -85,9 +87,10 @@ export function selectWorkoutRound(workout,key,round) {
 export function beginRoundRest(workout,current,now) {
   if (!current?.pending || workout.restUntil>now) return false;
   const group=workoutGroups(workout).find(item=>item.key===current.group.key);
-  if (!group || roundEntries(group,current.round).some(item=>item.state==='pending')) return false;
+  const entries=group && roundEntries(group,current.round);
+  if (!entries || entries.some(item=>item.state==='pending')) return false;
   workout.roundCursor={key:group.key,round:current.round};
-  if (group.restSeconds>0 && group.exercises.some(item=>!item.timed)) {
+  if (group.restSeconds>0 && entries.some(item=>item.state==='done' && !item.timed)) {
     workout.restUntil=now+group.restSeconds*1000;
     workout.roundRest=true;
     workout.restTotalSeconds=group.restSeconds;
@@ -100,7 +103,36 @@ export function beginRoundRest(workout,current,now) {
 export function advanceWorkoutRound(workout) {
   const next=adjacentWorkoutRound(workout,1,true);
   if (next) selectWorkoutRound(workout,next.group.key,next.round);
-  else clearRest(workout);
+  else openWorkoutFinish(workout);
+}
+
+export function openWorkoutFinish(workout) {
+  workout.finishReview=true;
+  clearRest(workout);
+}
+
+export function workoutReadyToReview(workout) {
+  if (workout.finishReview!=null) return workout.finishReview;
+  const groups=workoutGroups(workout);
+  const current=workoutRound(workout,groups);
+  return Boolean(current && !current.pending && current.group===groups.at(-1) &&
+    current.round===current.group.rounds-1 && !workout.roundRest);
+}
+
+export function advancePastActivity(workout,blockIndex) {
+  const groups=workoutGroups(workout);
+  const index=groups.findIndex(group=>group.exercises.some(item=>item.index===blockIndex));
+  if (index<0) return;
+  const next=locations(groups.slice(index+1)).find(item=>item.pending);
+  if (next) selectWorkoutRound(workout,next.group.key,next.round);
+  else openWorkoutFinish(workout);
+}
+
+export function completeWorkoutActivity(block,duration,now) {
+  if (!timedBlock(block) || block.skipped || block.activity.completedAt!=null ||
+      !Number.isInteger(duration) || duration<0 || duration>maxActivitySeconds) return false;
+  Object.assign(block.activity,{durationSeconds:duration,completedAt:now});
+  return true;
 }
 
 function clearRest(workout) {

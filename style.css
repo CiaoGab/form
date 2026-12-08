@@ -119,7 +119,6 @@ th:first-child { text-align: left; }
 .workout-set { padding: 4px 8px; margin: 9px 0; border: 1px solid var(--line); border-radius: 9px; }
 .set-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 8px; }
 .set-fields input { display: block; width: 100%; }
-.set-check { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .workout-set .actions { margin-top: 0; }
 .training-week { padding: 0; list-style: none; }
 .training-week li { margin: 5px 0; }
@@ -251,11 +250,19 @@ progress::-moz-progress-bar { background: var(--accent); }
 .round-inputs label small { font-size: .68rem; }
 .round-inputs input { width: 100%; padding: 3px 3px; text-align: center; font-size: 1.28rem; font-weight: 760; font-variant-numeric: tabular-nums; }
 .round-inputs input::-webkit-inner-spin-button { appearance: none; }
-.set-log { min-width: 47px; border-color: var(--accent); color: var(--accent); font-size: 1.24rem; font-weight: 750; }
+.set-log { min-width: 75px; min-height: 44px; padding-inline: 7px; border-color: var(--accent); color: var(--accent); font-weight: 750; }
 .set-log.logged { background: var(--accent); color: var(--on-accent); }
 .previous-set { display: block; margin-top: 2px; font-size: .72rem; }
 .previous-set [data-set-suggestion] { display: inline; }
-.set-log:not(.logged) span { opacity: .8; }
+.triset-round .exercise-heading > div { padding-top: 0; }
+.triset-round .round-exercise { margin: 4px 0; }
+.workout-finish { margin: 14px 0; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.workout-finish dl { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; margin: 12px 0; }
+.workout-finish dl > div { padding: 8px; border-radius: 8px; background: var(--raised); }
+.workout-finish dt, .workout-sync { font-size: .8rem; color: var(--muted); }
+.workout-finish dd { font-size: 1.22rem; font-weight: 750; margin: 0; font-variant-numeric: tabular-nums; }
+.workout-sync { margin: 12px 0 0; }
+.workout-sync span { margin-left: .35em; }
 .recommendation { color: var(--accent); }
 .warm-up-list { margin-top: 5px; }
 .warm-up-list > summary { color: var(--muted); }

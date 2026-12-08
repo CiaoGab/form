@@ -113,7 +113,7 @@ test('active snapshots, history suggestions, groups, rest and substitutions pres
   assert.equal(strengthHistory(db.days).size,2);
 });
 
-test('offline partial and completed activity logs survive reload as one stable queued session', () => {
+test('an offline workout finished early and its completed activity survive reload as one queued session', () => {
   const workout = startTraining(date,onlinePlan(),new Map(),1000);
   const db = {days:{[date]:{workout}},food:{untouched:true}};
   const cardio = workout.blocks.find(block=>block.type==='cardio');
@@ -126,7 +126,7 @@ test('offline partial and completed activity logs survive reload as one stable q
   resumed.note = 'Offline workout note';
   queueWorkout(restored,resumed);
   const latest = restored.trainingOutbox.entries[workout.sessionId];
-  assert.equal(resumed.result,'partial');
+  assert.equal(resumed.result,'complete');
   assert.equal(latest.sequence,first.sequence+1);
   assert.equal(latest.activities[0].activityId,first.activities[0].activityId);
   assert.equal(latest.activities[0].durationSeconds,40);

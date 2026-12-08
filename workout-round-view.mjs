@@ -1,8 +1,8 @@
 import {esc} from './meal-view.mjs';
-import {clockLabel, activityCard, exerciseSetup} from './training-view.mjs';
+import {clockLabel, activityCard, doneButton, exerciseSetup} from './training-view.mjs';
 import {loads, round, overloadReady, strengthKey, workoutCounts} from './training.mjs';
 import {preferSheetPerformance, sheetWorkingSets} from './adaptive-training.mjs';
-import {adjacentWorkoutRound, groupName, roundEntries, workoutGroups, workoutRound} from './workout-rounds.mjs';
+import {adjacentWorkoutRound, groupName, roundEntries, workoutGroups, workoutReadyToReview, workoutRound} from './workout-rounds.mjs';
 
 function roundButton(label,location,extra='') {
   return location ? `<button type="button" data-round-group="${esc(location.group.key)}" data-round-number="${location.round}" ${extra}>${label}</button>` : '';
@@ -25,7 +25,7 @@ export function workoutHeader(workout,panel,now=Date.now()) {
         <div class="workout-menu-items">
           <button type="button" data-training-panel="overview">Workout overview</button>
           <button type="button" data-training-panel="dashboard">Save and exit workout</button>
-          <button type="button" data-workout-action="finish">${done===total ? 'Finish workout' : 'Finish as partial'}</button>
+          <button type="button" data-workout-action="review-finish">Finish Workout</button>
         </div>
       </details>
     </div>
@@ -38,7 +38,7 @@ export function workoutHeader(workout,panel,now=Date.now()) {
 }
 
 function roundOverview(workout,groups,current) {
-  return `<div class="round-toolbar"><h2>Workout overview</h2><button type="button" data-training-panel="round">Back to round</button></div>
+  return `<div class="round-toolbar"><h2>Workout overview</h2><button type="button" data-training-panel="round">${workoutReadyToReview(workout) ? 'Back to finish' : 'Back to round'}</button></div>
     <ol class="overview-list">${groups.map(group=>`<li>
       <strong>${esc(groupName(group))}</strong>
       ${group.exercises.length>1 ? `<small>${group.exercises.map(item=>esc(item.block.exercise.name)).join(' · ')}</small>` : ''}
@@ -52,10 +52,6 @@ function roundOverview(workout,groups,current) {
     <button type="button" data-training-panel="details">Full set history and editing</button>`;
 }
 
-export function completionLabel(exercise,row) {
-  return `${row.done ? 'Undo completed set for' : 'Complete set for'} ${exercise.name}${row.kind==='warm' ? ' (warm-up)' : ''}`;
-}
-
 function fields(item) {
   const {row,block,index,rowIndex}=item;
   const {exercise}=block;
@@ -66,8 +62,7 @@ function fields(item) {
   return `<div class="workout-set round-inputs" data-round-editor>
     ${exercise.mode==='bodyweight' ? '' : field('load',`${exercise.mode==='assisted' ? 'Assist' : 'Weight'} (${exercise.unit})`,10000,0,'any')}
     ${field('reps','Reps',1000,1,1)}${field('rir','RIR',20,0,1)}
-    <button type="button" class="set-log ${item.state==='done' || row.done ? 'logged' : ''}" data-round-action="log" ${attrs}
-      aria-label="${esc(completionLabel(exercise,row))}" aria-pressed="${Boolean(row.done)}"><span aria-hidden="true">✓</span></button>
+    ${doneButton(exercise.name+(row.kind==='warm' ? ' (warm-up)' : ''),Boolean(row.done),`${attrs} data-round-action="log"`)}
   </div>`;
 }
 
@@ -133,9 +128,9 @@ export function activeRoundView({workout,history,library,panel,review,now=Date.n
   const reviewGroup=reviewing ? groups.find(item=>item.key===review?.key) : null;
   const {group,round:number}=reviewGroup ? {group:reviewGroup,round:review.round} : current;
   const next=adjacentWorkoutRound(workout,1,true);
-  const {planned,credited,activities,activityDone}=workoutProgress(workout);
-  const allDone=credited>=planned && activityDone===activities;
-  const finish=allDone ? '<button id="workout-finish" class="primary-button" type="button" data-workout-action="finish">Finish workout</button>' : '';
+  const nextForward=adjacentWorkoutRound(workout,1,true,false);
+  const following=adjacentWorkoutRound(workout,1);
+  const finish='<button class="primary-button" type="button" data-workout-action="review-finish">Finish Workout</button>';
   const rest=workout.restUntil>now && !reviewing;
   const grouped=group.type==='superset' || group.type==='triset';
   const timed=group.type==='cardio' || group.type==='mobility';
@@ -157,9 +152,13 @@ export function activeRoundView({workout,history,library,panel,review,now=Date.n
       <h2>${grouped ? esc(groupName(group)) : timed ? 'Activity' : 'Working sets'}</h2></div>
       ${!timed ? `<div class="round-picker" role="group" aria-label="Select round">${Array.from({length:group.rounds},(_,i)=>
         roundButton(i+1,{group,round:i},`aria-label="Round ${i+1}" ${i===number ? 'aria-current="step"' : ''}`)).join('')}</div>` : ''}</div>
-      ${roundEntries(group,number).map(item=>timed ? activityCard(item.block,item.index,true) : roundExercise(item,history,library,reviewing)).join('')}
+      <div ${group.type==='triset' ? 'class="triset-round"' : ''}>
+        ${roundEntries(group,number).map(item=>timed ? activityCard(item.block,item.index,true,
+          reviewing ? null : following ? 'next' : 'review-finish') : roundExercise(item,history,library,reviewing)).join('')}
+      </div>
       <div class="round-navigation">
         ${reviewing ? '<button type="button" data-training-panel="round">Back to active workout</button>' :
-          roundButton('‹ Previous',adjacentWorkoutRound(workout,-1))+roundButton('Next ›',adjacentWorkoutRound(workout,1))+finish}
+          roundButton('‹ Previous',adjacentWorkoutRound(workout,-1))+
+            (timed ? '' : nextForward ? roundButton('Next ›',nextForward) : finish)}
       </div>`;
 }

@@ -5,14 +5,14 @@ import {esc, grocerySection, groceryText, ingredientSettings, mealDetails, nutri
 import {notifications} from './notifications.mjs';
 import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements, planSupplements, supplementDefaults, supplementRecord, supplements, supplementTarget, supplementValues} from './supplements.mjs';
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
-import {addWorkoutSet, changeExercise, finishWorkout, fromKg, isPerformed, loads, mergeStrengthHistory, round, strengthHistory, toKg, workoutCounts, workoutPlan} from './training.mjs';
-import {clockLabel, historyOptions, strengthView, workoutLog} from './training-view.mjs';
-import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.5.0';
+import {addWorkoutSet, changeExercise, finishWorkout, fromKg, isPerformed, loads, mergeStrengthHistory, round, strengthHistory, toKg, workoutPlan, workoutSummary} from './training.mjs';
+import {clockLabel, completionLabel, historyOptions, strengthView, workoutFinishView, workoutLog} from './training-view.mjs';
+import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.5.1';
 import {trainingFeed} from './training-feed.mjs';
 import {activityDurationSeconds, hasNewPlan, maxActivitySeconds, nextTrainingBlock, planSelection, queueWorkout, startTraining, substituteTrainingExercise, timedBlock} from './adaptive-training.mjs';
 import {planPreview, trainingOverview} from './adaptive-view.mjs';
-import {adjustWorkoutRest, advanceWorkoutRound, beginRoundRest, pinRoundSlots, roundEntries, selectWorkoutRound, workoutRound} from './workout-rounds.mjs';
-import {activeRoundView, completionLabel, workoutHeader, workoutProgress} from './workout-round-view.mjs';
+import {adjustWorkoutRest, advancePastActivity, advanceWorkoutRound, beginRoundRest, completeWorkoutActivity, openWorkoutFinish, pinRoundSlots, roundEntries, selectWorkoutRound, workoutReadyToReview, workoutRound} from './workout-rounds.mjs';
+import {activeRoundView, workoutHeader, workoutProgress} from './workout-round-view.mjs';
 import {routineView, progressView, sessionHistory} from './form-views.mjs';
 import {pruneTrainingQueue, trainingAcknowledgedSequence, trainingSyncState, trainingSyncSummary, trainingUploader, trainingUploads} from './training-uploader.mjs';
 import {productionCanary} from './training-canary.mjs';
@@ -108,12 +108,15 @@ function updateTrainingFromFeed() {
 function trainingLog(workout) {
   const selection = selectedPlan(selected);
   if (!workout) return selection.loading && navigator.onLine ? '<p role="status">Loading your workout…</p>' : planPreview(selection.plan);
+  if (trainingPanel==='finish' || trainingPanel==='round' && (workout.result || workoutReadyToReview(workout))) {
+    return workoutFinishView(workout,trainingSyncState(db.trainingOutbox,workout.sessionId,localStorage));
+  }
   const history = strengthHistory(db.days,selected);
   if (workout.sessionId && !workout.result && trainingPanel!=='details') {
     return activeRoundView({workout,history,library:feed.library(),panel:trainingPanel,review:reviewRound});
   }
   const embedded=Boolean(workout.sessionId && !workout.result);
-  return (embedded ? '<button type="button" data-training-panel="round">Back to round logger</button>' : '') +
+  return (trainingPanel==='details' ? `<button type="button" data-training-panel="round">${workout.result ? 'Back to workout summary' : 'Back to round logger'}</button>` : '') +
     workoutLog(workout,selection.plan,history,feed.library(),embedded);
 }
 function refreshTraining() {
@@ -483,13 +486,11 @@ function updateLiftCompletion(entry, done) {
   if (entry.workout) {
     if (done) {
       if (!entry.workout.result) finishWorkout(entry.workout,entry.workout.sessionId || selected === today ? Date.now() : null);
-      delete entry.workout.restUntil;
-      delete entry.workout.roundRest;
-      delete entry.workout.restTotalSeconds;
     } else {
       delete entry.workout.result;
       delete entry.workout.finishedAt;
       delete entry.workout.durationMs;
+      entry.workout.finishReview=false;
     }
   }
   if (entry.workout) queueWorkout(db,entry.workout,trainingAcknowledgedSequence(localStorage,entry.workout.sessionId));
@@ -499,11 +500,40 @@ function updateLiftCompletion(entry, done) {
 }
 
 function saveWorkout(workout, redraw = true) {
-  if (workout.result) finishWorkout(workout,workout.finishedAt);
   queueWorkout(db,workout,trainingAcknowledgedSequence(localStorage,workout.sessionId));
   save();
   void uploader.flush();
   if (redraw) render();
+}
+
+function confirmWorkoutFinish(workout) {
+  const {unresolved,pendingActivities}=workoutSummary(workout);
+  return !(unresolved || pendingActivities) ||
+    window.confirm('Finish workout with unresolved sets or activities? Your logged performance will be saved as entered.');
+}
+
+function focusFinishScreen() {
+  if (!app.querySelector('#finish-heading')) return;
+  window.scrollTo(0,0);
+  app.querySelector('#finish-heading').focus({preventScroll:true});
+}
+
+function toggleWorkoutSet(workout,block,index,rowIndex) {
+  const row=block?.rows[rowIndex];
+  if (!row) return false;
+  const done=!isPerformed(row,block.exercise.mode);
+  if (done && !isPerformed({...row,done:true},block.exercise.mode)) {
+    const field=row.reps>0 ? 'load' : 'reps';
+    app.querySelector(`[data-set-value="${field}"][data-block="${index}"][data-row="${rowIndex}"]`)?.focus();
+    return false;
+  }
+  row.done=done;
+  if (done) {
+    if (selected===today && !workout.result) workout.startedAt ||= Date.now();
+    if (workout.sessionId) row.completedAt ||= Date.now();
+    delete row.roundSkipped;
+  } else delete row.completedAt;
+  return true;
 }
 
 function jumpToRound(key,number) {
@@ -542,6 +572,7 @@ function handleRoundAction(data) {
     trainingPanel='round';
     save();
     render();
+    focusFinishScreen();
     focusPendingExercise(workout);
     return;
   }
@@ -555,22 +586,11 @@ function handleRoundAction(data) {
   } else if (data.roundAction==='skip-set' && row && !row.done) {
     row.roundSkipped=!row.roundSkipped;
   } else if (data.roundAction==='log' && row) {
-    if (isPerformed(row,block.exercise.mode)) {
-      row.done=false;
-      delete row.completedAt;
-    } else {
-      if (!isPerformed({...row,done:true},block.exercise.mode)) {
-        const field=!row.reps ? 'reps' : 'load';
-        app.querySelector(`[data-set-value="${field}"][data-block="${index}"][data-row="${data.row}"]`)?.focus();
-        return;
-      }
-      row.done=true;
-      row.completedAt=Date.now();
-      delete row.roundSkipped;
-    }
+    if (!toggleWorkoutSet(workout,block,index,Number(data.row))) return;
   } else return;
   const advanced=trainingPanel!=='review' && beginRoundRest(workout,current,Date.now());
   saveWorkout(workout);
+  focusFinishScreen();
   if (advanced && workout.roundRest) {
     window.scrollTo(0,0);
     app.querySelector('.rest-screen h2')?.focus({preventScroll:true});
@@ -579,6 +599,7 @@ function handleRoundAction(data) {
 }
 
 function readActivityDuration(fields,activity,report=false) {
+  if (!fields) return undefined;
   const minutes=fields.querySelector('[data-activity-duration="minutes"]');
   const seconds=fields.querySelector('[data-activity-duration="seconds"]');
   minutes.setCustomValidity('');
@@ -623,33 +644,83 @@ function workoutAction(data) {
   const block = workout.blocks[index];
   const current=workout.sessionId && !workout.result ? workoutRound(workout) : null;
   switch (data.workoutAction) {
+    case 'review-finish':
+      if (workout.result) return;
+      openWorkoutFinish(workout);
+      trainingPanel=workout.sessionId ? 'round' : 'finish';
+      view='training';
+      save();
+      render();
+      focusFinishScreen();
+      return;
     case 'finish': {
-      const {total,done}=workoutProgress(workout);
-      if (done<total && !window.confirm('Finish this workout as partial? Your logged sets and activities will be saved.')) return;
-      updateLiftCompletion(entry,true); return;
+      if (workout.result || !confirmWorkoutFinish(workout)) return;
+      trainingPanel='round';
+      updateLiftCompletion(entry,true);
+      focusFinishScreen();
+      return;
     }
-    case 'reopen': updateLiftCompletion(entry,false); return;
+    case 'mark-complete': {
+      if (workout.result!=='partial') return;
+      finishWorkout(workout,workout.finishedAt);
+      trainingPanel='round';
+      saveWorkout(workout);
+      focusFinishScreen();
+      return;
+    }
+    case 'reopen':
+      trainingPanel='round';
+      updateLiftCompletion(entry,false);
+      return;
+    case 'log-set': {
+      const row=block?.rows[Number(data.row)];
+      if (!toggleWorkoutSet(workout,block,index,Number(data.row))) return;
+      if (row.done && current && roundEntries(current.group,current.round).some(item=>item.row===row)) {
+        beginRoundRest(workout,current,Date.now());
+      }
+      break;
+    }
     case 'clear-rest':
       if (workout.roundRest) { advanceWorkoutRound(workout); save(); render(); return; }
       delete workout.restUntil; break;
     case 'start-activity':
-      if (timedBlock(block)) block.activity.startedAt ||= Date.now();
+      if (!timedBlock(block) || block.skipped || block.activity.completedAt!=null || block.activity.startedAt!=null) return;
+      block.activity.startedAt=Date.now();
       break;
     case 'planned-duration':
       if (!timedBlock(block) || !(block.prescription?.durationSeconds>0)) return;
       block.activity.durationSeconds=block.prescription.durationSeconds;
       break;
-    case 'finish-activity':
-      if (timedBlock(block) && block.activity.completedAt == null) {
-        const fields=app.querySelector(`[data-duration-fields][data-block="${index}"]`);
-        const duration=readActivityDuration(fields,block.activity,true);
-        if (duration===undefined) return;
-        const now = Date.now();
-        block.activity.durationSeconds=duration;
-        block.activity.completedAt = now;
-        beginRoundRest(workout,current,now);
+    case 'finish-activity': {
+      if (!timedBlock(block) || block.skipped || block.activity.completedAt!=null) return;
+      const fields=app.querySelector(`[data-duration-fields][data-block="${index}"]`);
+      const duration=readActivityDuration(fields,block.activity,true);
+      if (!completeWorkoutActivity(block,duration,Date.now())) return;
+      if (current) {
+        advancePastActivity(workout,index);
+        trainingPanel='round';
       }
-      break;
+      saveWorkout(workout);
+      if (current) window.scrollTo(0,0);
+      focusFinishScreen();
+      if (current && !workout.finishReview) focusPendingExercise(workout);
+      return;
+    }
+    case 'skip-activity':
+      if (!timedBlock(block) || block.activity.completedAt!=null) return;
+      block.skipped=!block.skipped;
+      if (block.skipped) {
+        delete block.activity.startedAt;
+        if (current) {
+          advancePastActivity(workout,index);
+          trainingPanel='round';
+        }
+      }
+      saveWorkout(workout);
+      if (current && block.skipped) window.scrollTo(0,0);
+      focusFinishScreen();
+      if (current && block.skipped && !workout.finishReview) focusPendingExercise(workout);
+      return;
     case 'undo-activity':
       if (timedBlock(block)) {
         delete block.activity.completedAt;
@@ -663,10 +734,15 @@ function workoutAction(data) {
       }
       break;
     case 'next': {
-      if (trainingPanel==='round' && current) {
-        advanceWorkoutRound(workout);
+      if (current && (trainingPanel==='round' || view==='training' && timedBlock(block))) {
+        if (timedBlock(block)) advancePastActivity(workout,index);
+        else advanceWorkoutRound(workout);
+        trainingPanel='round';
         save();
         render();
+        window.scrollTo(0,0);
+        focusFinishScreen();
+        if (!workout.finishReview) focusPendingExercise(workout);
         return;
       }
       const next = nextTrainingBlock(workout,index);
@@ -675,7 +751,7 @@ function workoutAction(data) {
         if (detail) detail.open=false;
         openExercise(next);
       } else {
-        const finish = document.getElementById('workout-finish');
+        const finish = app.querySelector('.workout-log [data-workout-action="review-finish"]');
         finish?.scrollIntoView({block:'center'});
         finish?.focus({preventScroll:true});
       }
@@ -1207,40 +1283,22 @@ app.addEventListener('change', async event => {
     return;
   }
   const workout = day(selected).workout;
-  if (data.setDone !== undefined && workout) {
-    const block = workout.blocks[Number(data.block)];
-    const row = block.rows[Number(data.row)];
-    const current=workout.sessionId && !workout.result ? workoutRound(workout) : null;
-    row.done = input.checked;
-    if (input.checked && !isPerformed(row,block.exercise.mode)) {
-      row.done = false;
-      input.checked = false;
-      const field = row.reps > 0 ? 'load' : 'reps';
-      input.closest('.workout-set').querySelector(`[data-set-value="${field}"]`)?.focus();
-      return;
-    }
-    if (row.done && selected === today && !workout.result) workout.startedAt ||= Date.now();
-    if (workout.sessionId) {
-      if (row.done) row.completedAt ||= Date.now();
-      else delete row.completedAt;
-      if (row.done && current && roundEntries(current.group,current.round).some(item=>item.row===row)) {
-        beginRoundRest(workout,current,Date.now());
-      }
-    }
-    saveWorkout(workout); return;
-  }
   if (data.setValue && workout) {
     const block = workout.blocks[Number(data.block)];
     const row = block.rows[Number(data.row)];
-    if (row.done && !isPerformed(row,block.exercise.mode)) row.done = false;
+    if (row.done && !isPerformed(row,block.exercise.mode)) {
+      row.done=false;
+      delete row.completedAt;
+    }
     saveWorkout(workout,false);
-    const checkbox = input.closest('.workout-set').querySelector('[data-set-done]');
-    if (checkbox) checkbox.checked = row.done;
-    const log = input.closest('.workout-set').querySelector('[data-round-action="log"]');
+    const editor=input.closest('.workout-set');
+    if (row.kind==='work') editor.closest('.round-exercise')?.classList.toggle('is-logged',row.done);
+    const log = editor.querySelector('[data-set-label]');
     if (log) {
       log.classList.toggle('logged',row.done);
       log.setAttribute('aria-pressed',Boolean(row.done));
-      log.setAttribute('aria-label',completionLabel(block.exercise,row));
+      log.setAttribute('aria-label',completionLabel(log.dataset.setLabel,row.done));
+      log.querySelector('span').hidden=!row.done;
     }
     return;
   }
@@ -1266,7 +1324,14 @@ app.addEventListener('change', async event => {
     const id = data.complete;
     if (meals.includes(id)) { consumed(id, input.checked ? 100 : 0); return; }
     const entry = editDay(selected);
-    if (id === 'lift') { updateLiftCompletion(entry,input.checked); return; }
+    if (id === 'lift') {
+      if (input.checked && entry.workout && !entry.workout.result && !confirmWorkoutFinish(entry.workout)) {
+        input.checked=false;
+        return;
+      }
+      updateLiftCompletion(entry,input.checked);
+      return;
+    }
     setCompletion(entry,id,input.checked);
     if (reminderIds.includes(id)) syncChange();
     else save();
@@ -1421,6 +1486,7 @@ function updateTrainingClocks() {
     if (trainingPanel==='round') {
       render();
       window.scrollTo(0,0);
+      focusFinishScreen();
       focusPendingExercise(workout);
       return;
     }

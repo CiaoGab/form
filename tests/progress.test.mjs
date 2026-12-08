@@ -73,14 +73,14 @@ test('equivalent units share one series, per-dumbbell volume stays per dumbbell,
   assert.equal(fromKg(toKg(20,'lb'),'lb'),20);
 });
 
-test('finishing early records partial without changing any set completion or crediting extras to other exercises', () => {
+test('finishing early records Complete without changing set completion or crediting extras to other exercises', () => {
   const workout = fresh();
   const block = workout.blocks[0];
   workout.startedAt = 234;
   addWorkoutSet(block,'work');
   for (const row of block.rows) complete(row,20,10,3);
   finishWorkout(workout,1234);
-  assert.equal(workout.result,'partial');
+  assert.equal(workout.result,'complete');
   assert.equal(workout.finishedAt,1234);
   assert.equal(workout.durationMs,1000);
   assert.deepEqual(workoutCounts(workout),{planned:21,completed:4,credited:3});

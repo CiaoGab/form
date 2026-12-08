@@ -64,6 +64,7 @@ export const strengthKey = exercise => JSON.stringify([exercise.id, normalize(ex
 export const isPerformed = (row, mode) => Boolean(row.done && Number.isInteger(row.reps) && row.reps > 0
   && (mode === 'bodyweight' || Number.isFinite(row.load) && row.load >= 0));
 export const workingSets = block => block.rows.filter(row => row.kind === 'work' && isPerformed(row,block.exercise.mode));
+const prescribedRows = block => block.rows.filter(row=>row.kind==='work').slice(0,block.planned);
 
 export function strengthHistory(days, before) {
   const groups = new Map();
@@ -178,19 +179,46 @@ export function workoutCounts(workout) {
   return workout.blocks.reduce((count,block) => ({
     planned:count.planned + block.planned,
     completed:count.completed + workingSets(block).length,
-    credited:count.credited + Math.min(block.planned,workingSets(block).length),
+    credited:count.credited + prescribedRows(block).filter(row=>isPerformed(row,block.exercise.mode)).length,
   }),{planned:0,completed:0,credited:0});
 }
 
 export function finishWorkout(workout, timestamp) {
-  const {planned, credited} = workoutCounts(workout);
-  workout.finishedAt = timestamp;
-  if (Number.isFinite(timestamp) && Number.isFinite(workout.startedAt) && timestamp >= workout.startedAt) {
-    workout.durationMs = timestamp - workout.startedAt;
+  if (!workout.result) {
+    workout.finishedAt = timestamp;
+    if (Number.isFinite(timestamp) && Number.isFinite(workout.startedAt) && timestamp >= workout.startedAt) {
+      workout.durationMs = timestamp - workout.startedAt;
+    }
   }
-  const activities = workout.blocks.filter(block => block.type === 'cardio' || block.type === 'mobility');
-  workout.result = planned + activities.length > 0 && planned === credited &&
-    activities.every(block => block.activity?.completedAt != null) ? 'complete' : 'partial';
+  workout.result = 'complete';
+  delete workout.finishReview;
+  delete workout.restUntil;
+  delete workout.roundRest;
+  delete workout.restTotalSeconds;
+}
+
+export function workoutSummary(workout) {
+  const {planned,completed,credited}=workoutCounts(workout);
+  let skipped=0, unresolved=0, pendingActivities=0;
+  const activitySeconds={cardio:0,mobility:0};
+  for (const block of workout.blocks) {
+    if (block.activity) {
+      if (block.activity.completedAt!=null) activitySeconds[block.type]+=block.activity.durationSeconds ?? 0;
+      else if (!block.skipped) pendingActivities++;
+      continue;
+    }
+    const rows=block.rows.filter(row=>row.kind==='work');
+    for (const row of rows) {
+      if (isPerformed(row,block.exercise.mode)) continue;
+      if (block.skipped || row.roundSkipped) skipped++;
+      else unresolved++;
+    }
+    const missing=Math.max(0,block.planned-rows.length);
+    if (block.skipped) skipped+=missing;
+    else unresolved+=missing;
+  }
+  return {planned,completed,skipped,unresolved,pendingActivities,activitySeconds,
+    adherence:planned ? Math.round(100*credited/planned) : null};
 }
 
 export function sessionLoads(session, unit) {

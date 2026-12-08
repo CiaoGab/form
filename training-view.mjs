@@ -1,6 +1,6 @@
 import {esc} from './meal-view.mjs';
 import {chart} from './chart.mjs';
-import {fromKg, isPerformed, loads, overloadReady, round, sessionLoads, strengthKey, toKg, workoutCounts, workingSets} from './training.mjs';
+import {fromKg, isPerformed, loads, overloadReady, round, sessionLoads, strengthKey, toKg, workoutCounts, workoutSummary, workingSets} from './training.mjs';
 import {maxActivitySeconds, preferSheetPerformance, sheetWorkingSets, timedBlock} from './adaptive-training.mjs';
 
 const band = (low,high) => low == null ? (high ?? '—') : high == null || low === high ? String(low) : `${low}–${high}`;
@@ -17,6 +17,15 @@ export const historyOptions = (history,query='') => {
     .sort((a,b)=>label(a).localeCompare(label(b)));
 };
 
+export function completionLabel(label,done) {
+  return done ? `Undo completed set for ${label}` : `Done · ${label}`;
+}
+
+export function doneButton(label,done,attrs) {
+  return `<button type="button" class="set-log ${done ? 'logged' : ''}" data-set-label="${esc(label)}" ${attrs}
+    aria-label="${esc(completionLabel(label,done))}" aria-pressed="${done}"><span aria-hidden="true" ${done ? '' : 'hidden'}>✓ </span>Done</button>`;
+}
+
 function setRow(row, index, block, group) {
   const mode = block.exercise.mode;
   const kind = row.kind === 'warm' ? 'Warm-up' : 'Working set';
@@ -29,8 +38,8 @@ function setRow(row, index, block, group) {
     max="${max}" step="${step}" inputmode="${inputmode}" ${base} data-set-value="${key}" aria-label="${count} ${label}"
     value="${row[key] == null ? '' : round(row[key],3)}"></label>
     ${block.id && key !== 'rir' ? `<div class="set-adjust">${adjust(key,label,'down')}${adjust(key,label,'up')}</div>` : ''}</div>`;
-  return `<div class="workout-set"><div class="row"><strong>${count}${!row.done && row.suggestion ? `<small data-set-suggestion>Suggested · ${esc(row.suggestion)}</small>` : ''}</strong><label class="set-check">
-    <input type="checkbox" ${base} data-set-done ${isPerformed(row,mode) ? 'checked' : ''} aria-label="Complete ${count}"> Done</label></div>
+  return `<div class="workout-set"><div class="row"><strong>${count}${!row.done && row.suggestion ? `<small data-set-suggestion>Suggested · ${esc(row.suggestion)}</small>` : ''}</strong>
+    ${doneButton(`${block.exercise.name}, ${count}`,isPerformed(row,mode),`${base} data-workout-action="log-set"`)}</div>
     <div class="set-fields">${mode === 'bodyweight' ? '' : field('load',mode === 'assisted' ? `Assist (${block.exercise.unit})` : `Load (${block.exercise.unit})`,10000,'any','decimal')}
       ${field('reps','Reps',1000,1,'numeric')}${field('rir','RIR',20,1,'numeric')}</div>
     <div class="actions">
@@ -104,7 +113,7 @@ export function clockLabel(seconds) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2,'0')}`;
 }
 
-export function activityCard(block,i,open=false) {
+export function activityCard(block,i,open=false,nextAction='next') {
   const activity = block.activity;
   const running = activity.startedAt != null && activity.completedAt == null;
   const elapsed = running ? Math.max(0,Math.floor((Date.now()-activity.startedAt)/1000)) : 0;
@@ -112,7 +121,7 @@ export function activityCard(block,i,open=false) {
   const minutes=activity.durationSeconds==null ? '' : Math.floor(activity.durationSeconds/60);
   const seconds=activity.durationSeconds%60 || '';
   return `<details class="exercise-card" id="exercise-${i}" ${open ? 'open' : ''}><summary><div>
-    <strong>${esc(block.exercise.name)}</strong><small>${block.type === 'cardio' ? 'Cardio' : 'Mobility'}${duration ? ' · ' + clockLabel(duration) + ' planned' : ''}${activity.completedAt != null ? ' · Done' : ''}</small></div></summary>
+    <strong>${esc(block.exercise.name)}</strong><small>${block.type === 'cardio' ? 'Cardio' : 'Mobility'}${duration ? ' · ' + clockLabel(duration) + ' planned' : ''}${activity.completedAt != null ? ' · Done' : block.skipped ? ' · Skipped' : ''}</small></div></summary>
     ${block.notes || block.exercise.cue ? `<p>${esc(block.notes || block.exercise.cue)}</p>` : ''}
     ${running ? `<p>Elapsed <strong data-activity-clock>${clockLabel(elapsed)}</strong></p>` : ''}
     <fieldset class="activity-duration" data-duration-fields data-block="${i}"><legend>Actual duration</legend>
@@ -126,9 +135,11 @@ export function activityCard(block,i,open=false) {
     </fieldset>
     <div class="actions">
       ${activity.completedAt != null ? `<button type="button" data-workout-action="undo-activity" data-block="${i}">Undo completion</button>`
+        : block.skipped ? `<button type="button" data-workout-action="skip-activity" data-block="${i}">Restore Activity</button>`
         : `${running ? '' : `<button type="button" data-workout-action="start-activity" data-block="${i}">Start timer</button>`}
-          <button type="button" data-workout-action="finish-activity" data-block="${i}">Complete block</button>`}
-      <button type="button" data-workout-action="next" data-block="${i}">Next block</button>
+          <button type="button" class="primary-button" data-workout-action="finish-activity" data-block="${i}">Complete Activity</button>
+          <button type="button" data-workout-action="skip-activity" data-block="${i}">Skip Activity</button>`}
+      ${nextAction ? `<button type="button" data-workout-action="${nextAction}" data-block="${i}">${nextAction==='review-finish' ? 'Finish Workout' : 'Next Block'}</button>` : ''}
       ${activity.startedAt != null || activity.completedAt != null || activity.durationSeconds != null || block.note ?
         `<button type="button" data-workout-action="clear-activity" data-block="${i}">Clear activity log</button>` : ''}
     </div><label>Activity notes<textarea data-exercise-note="${i}">${esc(block.note)}</textarea></label>
@@ -139,7 +150,8 @@ function sessionBlocks(workout,history,library) {
   const groups = new Map();
   const sections = [];
   for (const [index,block] of workout.blocks.entries()) {
-    const html = timedBlock(block) ? activityCard(block,index) : exerciseCard(block,index,history,library);
+    const nextAction=workout.result ? null : index===workout.blocks.length-1 ? 'review-finish' : 'next';
+    const html = timedBlock(block) ? activityCard(block,index,false,nextAction) : exerciseCard(block,index,history,library);
     if (!block.group) { sections.push({html:[html]}); continue; }
     const {id,type} = block.group;
     if (!groups.has(id)) {
@@ -179,9 +191,32 @@ export function workoutLog(workout, plan, history, library = [], embedded=false)
       <button type="button" data-workout-action="clear-rest">End rest</button></p>` : ''}
     ${sessionBlocks(workout,history,library)}
     ${workout.sessionId ? `<label>Workout notes<textarea data-workout-note>${esc(workout.note)}</textarea></label>` : ''}
-    ${embedded ? '' : `<div class="actions">${workout.result ? '<button type="button" data-workout-action="reopen">Reopen workout</button>'
-      : `<button id="workout-finish" type="button" data-workout-action="finish">${credited < planned || remainingActivities ? 'Finish early · record partial' : 'Finish workout'}</button>`}</div>`}
+    <div class="actions">${workout.result
+      ? `${workout.result==='partial' ? '<button type="button" data-workout-action="mark-complete">Mark Workout Complete</button>' : ''}
+        <button type="button" data-workout-action="reopen">Reopen workout</button>`
+      : '<button type="button" data-workout-action="review-finish">Finish Workout</button>'}</div>
   </div>`;
+}
+
+export function workoutFinishView(workout,syncLabel,now=Date.now()) {
+  const {completed,skipped,adherence,activitySeconds,unresolved,pendingActivities}=workoutSummary(workout);
+  const duration=workout.result ? workout.durationMs
+    : Number.isFinite(workout.startedAt) ? Math.max(0,now-workout.startedAt) : null;
+  const value=Number.isFinite(duration) ? clockLabel(Math.floor(duration/1000)) : '—';
+  const metric=(label,content)=>`<div><dt>${label}</dt><dd>${content}</dd></div>`;
+  return `<section class="workout-finish" aria-labelledby="finish-heading">
+    <h2 id="finish-heading" tabindex="-1">${workout.result==='complete' ? 'Workout Complete' : workout.result==='partial' ? 'Partial Workout' : 'Finish Workout'}</h2>
+    <dl>${metric('Workout duration',value)}
+      ${metric('Completed sets',completed)}${metric('Skipped sets',skipped)}
+      ${metric('Adherence',adherence==null ? '—' : adherence+'%')}
+      ${metric('Cardio',clockLabel(activitySeconds.cardio))}${metric('Mobility',clockLabel(activitySeconds.mobility))}</dl>
+    ${!workout.result && (unresolved || pendingActivities) ? `<p>${[unresolved && `${unresolved} unresolved ${unresolved===1 ? 'set' : 'sets'}`,
+      pendingActivities && `${pendingActivities} unfinished ${pendingActivities===1 ? 'activity' : 'activities'}`].filter(Boolean).join(' · ')}</p>` : ''}
+    <div class="actions">${workout.result==='complete' ? '' : `<button id="workout-finish" type="button" class="primary-button"
+      data-workout-action="${workout.result ? 'mark-complete' : 'finish'}">${workout.result ? 'Mark Workout Complete' : 'Finish Workout'}</button>`}
+      <button type="button" data-training-panel="${workout.result || !workout.sessionId ? 'details' : 'overview'}">Review Workout</button></div>
+    <p class="workout-sync">Sync <span data-training-sync-state role="status">${esc(syncLabel)}</span></p>
+  </section>`;
 }
 
 export function strengthView(history, selected, {list=false,query=''}={}) {
