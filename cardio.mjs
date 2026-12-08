@@ -27,9 +27,12 @@ export function weeklyCardioMinutes(days, today) {
   const totals = new Map([[monday(today),0]]);
   for (const [date, day] of Object.entries(days)) {
     if (!isDate(date) || date > today) continue;
-    const sessions = day.cardioSessions ?? [];
-    if (!sessions.length) continue;
-    const minutes = sessions.reduce((sum, session) => sum + session.minutes,0);
+    const manual=(day.cardioSessions ?? []).reduce((sum,session)=>sum+session.minutes,0);
+    const programmed=(day.workout?.blocks ?? []).reduce((sum,block)=>
+      sum+(block.type==='cardio' && block.activity?.completedAt!=null && Number.isFinite(block.activity.durationSeconds)
+        ? block.activity.durationSeconds/60 : 0),0);
+    const minutes=manual+programmed;
+    if (!minutes) continue;
     const start = monday(date);
     totals.set(start,(totals.get(start) ?? 0) + minutes);
   }

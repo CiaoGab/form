@@ -1,9 +1,18 @@
-import {changeExercise, createWorkout, fromKg, isPerformed, loads, round, strengthKey, toKg, workingSets} from './training.mjs';
+import {changeExercise, createWorkout, fromKg, hasLocalWorkout, isPerformed, loads, round, strengthKey, toKg, workingSets} from './training.mjs';
 
 const unitFor = unit => unit === 'kg' ? 'kg' : 'lb';
 const modeFor = mode => Object.hasOwn(loads,mode) ? mode : 'total';
 const id = () => crypto.randomUUID();
 export const timedBlock = block => block?.type === 'cardio' || block?.type === 'mobility';
+export const maxActivitySeconds = 86400;
+
+export function activityDurationSeconds(minutes,seconds) {
+  if (minutes==='' && seconds==='') return null;
+  const mins=Number(minutes), secs=Number(seconds);
+  const total=mins*60+secs;
+  if (!Number.isInteger(mins) || !Number.isInteger(secs) || mins<0 || secs<0 || secs>59 || total>maxActivitySeconds) return undefined;
+  return total;
+}
 
 export function planSelection(feed, localPlan) {
   if (feed.known) return {plan:feed.plan, source:feed.source};
@@ -34,11 +43,18 @@ export function sheetWorkingSets(previous, mode) {
   )) ?? [];
 }
 
-function applySuggestions(block, previous, history) {
+export function preferSheetPerformance(previous, local, localSessions = new Set()) {
+  if (!previous) return false;
+  const date = previous.date?.slice(0,10);
+  if (hasLocalWorkout(previous,localSessions)) return false;
+  return !local || Boolean(date && date > local.date);
+}
+
+function applySuggestions(block, previous, history, localSessions) {
   const {mode, unit} = block.exercise;
   const local = history.get(strengthKey(block.exercise))?.findLast(item => item.rows.length);
   const earlier = sheetWorkingSets(previous,mode);
-  const useSheet = earlier.length > 0 && (!local || (previous.date && previous.date.slice(0,10) > local.date));
+  const useSheet = earlier.length > 0 && preferSheetPerformance(previous,local,localSessions);
   for (const [index,row] of block.rows.entries()) {
     if (useSheet) {
       const suggestion = earlier[index] ?? earlier.at(-1);
@@ -49,7 +65,7 @@ function applySuggestions(block, previous, history) {
   }
 }
 
-export function startTraining(date, selectedPlan, history, now, last) {
+export function startTraining(date, selectedPlan, history, now, last, localSessions = new Set()) {
   const {plan,source} = selectedPlan;
   const sheet = source !== 'local';
   const templates = sheet ? plan.blocks.slice().sort((a,b) => (a.order ?? Infinity)-(b.order ?? Infinity)) : null;
@@ -81,8 +97,9 @@ export function startTraining(date, selectedPlan, history, now, last) {
       notes:snapshot.notes,prescription:snapshot.prescription});
     if (timedBlock(block)) block.activity = {id:id(), durationSeconds:null};
     else {
-      block.previousPerformance = templates?.[index].previousPerformance ?? null;
-      applySuggestions(block,block.previousPerformance,history);
+      const previous = templates?.[index].previousPerformance ?? null;
+      block.previousPerformance = previous && hasLocalWorkout(previous,localSessions) ? null : previous;
+      applySuggestions(block,block.previousPerformance,history,localSessions);
     }
   });
   return result;
@@ -121,19 +138,23 @@ export function nextTrainingBlock(workout,index) {
     (!current?.group || block.group?.id !== current.group.id));
 }
 
-export function queueWorkout(db, workout) {
+export function queueWorkout(db, workout, acceptedSequence = 0) {
   if (!workout.sessionId) return;
   const outbox = db.trainingOutbox ||= {version:1,entries:{}};
   const sessionId = workout.sessionId;
-  const sequence = (outbox.entries[sessionId]?.sequence ?? 0) + 1;
+  const sequences = outbox.sequences ||= {};
+  const sequence = Math.max(outbox.entries[sessionId]?.sequence ?? 0,sequences[sessionId] ?? 0,acceptedSequence)+1;
+  sequences[sessionId] = sequence;
   const sets = [], activities = [];
   const blocks = workout.blocks.map(block => {
     block.id ||= id();
     if (timedBlock(block)) {
       const activity = block.activity;
-      activities.push({activityId:activity.id,blockId:block.id,planBlockId:block.planBlockId,
+      if (activity.startedAt != null || activity.completedAt != null || activity.durationSeconds != null || block.note) {
+        activities.push({activityId:activity.id,blockId:block.id,planBlockId:block.planBlockId,
         exerciseId:block.exercise.id,type:block.type,startedAt:activity.startedAt ?? null,
         completedAt:activity.completedAt ?? null,durationSeconds:activity.durationSeconds,notes:block.note ?? ''});
+      }
     } else {
       block.rows.forEach((row,index) => {
         row.id ||= id();

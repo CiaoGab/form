@@ -1,7 +1,7 @@
 import {esc} from './meal-view.mjs';
 import {chart} from './chart.mjs';
 import {fromKg, isPerformed, loads, overloadReady, round, sessionLoads, strengthKey, toKg, workoutCounts, workingSets} from './training.mjs';
-import {sheetWorkingSets, timedBlock} from './adaptive-training.mjs';
+import {maxActivitySeconds, preferSheetPerformance, sheetWorkingSets, timedBlock} from './adaptive-training.mjs';
 
 const band = (low,high) => low == null ? (high ?? '—') : high == null || low === high ? String(low) : `${low}–${high}`;
 const time = timestamp => new Date(timestamp).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'});
@@ -10,6 +10,12 @@ const performance = (row, unit, mode) => {
   return `${load}${row.reps}${mode === 'bodyweight' ? ' reps' : ''}${row.rir == null ? '' : ` · ${row.rir} RIR`}`;
 };
 const identity = exercise => `${exercise.name}${exercise.setup ? ' · ' + exercise.setup : ''} · ${loads[exercise.mode]}`;
+export const historyOptions = (history,query='') => {
+  const words=query.trim().toLowerCase().split(/\s+/);
+  const label=entry=>identity(entry[1].at(-1).exercise);
+  return [...history.entries()].filter(entry=>words.every(word=>label(entry).toLowerCase().includes(word)))
+    .sort((a,b)=>label(a).localeCompare(label(b)));
+};
 
 function setRow(row, index, block, group) {
   const mode = block.exercise.mode;
@@ -34,6 +40,25 @@ function setRow(row, index, block, group) {
   </div>`;
 }
 
+export function exerciseSetup(block,i,library) {
+  const {exercise} = block;
+  const {mode,unit} = exercise;
+  const copied = exercise.id.startsWith('custom:');
+  const options = block.id ? library.filter(item => item.active && !item.timed && item.id !== exercise.id) : [];
+  return `${options.length ? `<form data-library-form="${i}"><label>Exercise library<select aria-label="Exercise library" name="exerciseId" required>
+      <option value="">Choose a substitution</option>${options.map(item =>
+        `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label>
+      <button type="submit">Use exercise</button></form>` : ''}
+    <form data-exercise-form="${i}">
+      <label>Substitute exercise<input type="text" name="name" maxlength="80" placeholder="${esc(exercise.prescribedName ?? exercise.name)}" value="${copied ? esc(exercise.name) : ''}"></label>
+      <label>Machine or setup<input type="text" name="setup" maxlength="80" placeholder="E.g. cable station" value="${esc(exercise.setup)}"></label>
+      <label class="field">Load convention <select name="mode">${Object.entries(loads).map(([key,value]) =>
+        `<option value="${key}" ${mode===key?'selected':''}>${value}</option>`).join('')}</select></label>
+      <label class="field">Weight unit <select name="unit"><option ${unit==='lb'?'selected':''}>lb</option><option ${unit==='kg'?'selected':''}>kg</option></select></label>
+      <button type="submit">Apply exercise setup</button>
+    </form>`;
+}
+
 function exerciseCard(block, i, history, library) {
   const exercise = block.exercise;
   const sessions = history.get(strengthKey(exercise)) ?? [];
@@ -42,14 +67,13 @@ function exerciseCard(block, i, history, library) {
   const unit = exercise.unit;
   const sheet = sheetWorkingSets(block.previousPerformance,mode);
   const sheetDate = block.previousPerformance?.date?.slice(0,10);
-  const showSheet = sheet.length && (!previous || sheetDate > previous.date);
+  const showSheet = sheet.length && preferSheetPerformance(block.previousPerformance,previous);
   const historyRows = showSheet ? sheet : previous?.rows;
   const historyDate = showSheet ? sheetDate : previous?.date;
   const done = workingSets(block).length;
   const summary = block.skipped ? 'Skipped' : block.retired ? 'Earlier setup' : `${done}/${block.planned} working sets`;
   const copied = block.exercise.id.startsWith('custom:');
   const cue = copied ? 'Use a controlled, comfortable range. Keep the prescribed effort and review your setup before adding load.' : exercise.cue;
-  const options = block.id ? library.filter(item => item.active && !item.timed && item.id !== exercise.id) : [];
   return `<details class="exercise-card" id="exercise-${i}"><summary>
       <div><strong>${esc(exercise.name)}</strong><small>${summary} · ${band(exercise.minSets,exercise.maxSets)} × ${band(exercise.min,exercise.max)} · ${band(exercise.minRir,exercise.maxRir)} RIR${exercise.restSeconds != null ? ` · ${exercise.restSeconds}s rest` : ''}</small></div>
     </summary>
@@ -59,21 +83,7 @@ function exerciseCard(block, i, history, library) {
     <p><small>${historyRows?.length ? `${showSheet ? 'Previous Sheet session' : 'Previous working session'}${historyDate ? ' · ' + esc(historyDate) : ''}<br>${historyRows.map(row => performance(row,unit,mode)).join(', ')}`
       : 'No previous working sets for this exercise and setup.'}</small></p>
     ${overloadReady(sessions,exercise) && !block.skipped && block.comfort !== 'limiting' ? '<p><small>Both recent sessions reached the upper rep range at the target effort with comfortable movement. If it still feels comfortable, consider the smallest available increase. Keep the target reps in reserve.</small></p>' : ''}
-    ${!block.retired ? `<details id="exercise-options-${i}"><summary>Exercise, machine and units</summary>
-      ${options.length ? `<form data-library-form="${i}"><label>Exercise library<select name="exerciseId" required>
-        <option value="">Choose a substitution</option>${options.map(item =>
-          `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join('')}</select></label>
-        <button type="submit">Use exercise</button></form>` : ''}
-      <form data-exercise-form="${i}">
-        <label>Substitute exercise<input type="text" name="name" maxlength="80" placeholder="${esc(exercise.prescribedName ?? exercise.name)}" value="${copied ? esc(exercise.name) : ''}"></label>
-        <label>Machine or setup<input type="text" name="setup" maxlength="80" placeholder="E.g. cable station by the door" value="${esc(exercise.setup)}"></label>
-        <small>Use a distinct label for each machine or setup you want tracked separately.</small>
-        <label class="field">Load convention <select name="mode">${Object.entries(loads).map(([key,value]) =>
-          `<option value="${key}" ${mode===key?'selected':''}>${value}</option>`).join('')}</select></label>
-        <label class="field">Weight unit <select name="unit"><option ${unit==='lb'?'selected':''}>lb</option><option ${unit==='kg'?'selected':''}>kg</option></select></label>
-        <button type="submit">Apply exercise setup</button>
-      </form>
-    </details>` : ''}
+    ${!block.retired ? `<details id="exercise-options-${i}"><summary>Exercise, machine and units</summary>${exerciseSetup(block,i,library)}</details>` : ''}
     ${block.rows.map((row,index) => setRow(row,index,block,i)).join('')}
     ${block.retired ? '' : `<div class="actions">
       <button type="button" data-workout-action="warm" data-block="${i}">Add warm-up</button>
@@ -94,22 +104,33 @@ export function clockLabel(seconds) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2,'0')}`;
 }
 
-function activityCard(block,i) {
+export function activityCard(block,i,open=false) {
   const activity = block.activity;
   const running = activity.startedAt != null && activity.completedAt == null;
   const elapsed = running ? Math.max(0,Math.floor((Date.now()-activity.startedAt)/1000)) : 0;
-  const duration = block.prescription.durationSeconds;
-  return `<details class="exercise-card" id="exercise-${i}"><summary><div>
+  const duration = block.prescription?.durationSeconds;
+  const minutes=activity.durationSeconds==null ? '' : Math.floor(activity.durationSeconds/60);
+  const seconds=activity.durationSeconds%60 || '';
+  return `<details class="exercise-card" id="exercise-${i}" ${open ? 'open' : ''}><summary><div>
     <strong>${esc(block.exercise.name)}</strong><small>${block.type === 'cardio' ? 'Cardio' : 'Mobility'}${duration ? ' · ' + clockLabel(duration) + ' planned' : ''}${activity.completedAt != null ? ' · Done' : ''}</small></div></summary>
     ${block.notes || block.exercise.cue ? `<p>${esc(block.notes || block.exercise.cue)}</p>` : ''}
     ${running ? `<p>Elapsed <strong data-activity-clock>${clockLabel(elapsed)}</strong></p>` : ''}
-    <label>Actual duration (seconds)<input type="number" min="0" max="86400" inputmode="numeric"
-      data-activity-duration data-block="${i}" value="${activity.durationSeconds ?? ''}"></label>
+    <fieldset class="activity-duration" data-duration-fields data-block="${i}"><legend>Actual duration</legend>
+      <div class="activity-duration-fields">
+        <label>Minutes<input type="number" min="0" max="${maxActivitySeconds/60}" step="1" inputmode="numeric"
+          data-activity-duration="minutes" value="${minutes}"></label>
+        <label>Seconds (optional)<input type="number" min="0" max="59" step="1" inputmode="numeric"
+          data-activity-duration="seconds" value="${seconds}"></label>
+      </div>
+      ${duration>0 ? `<button type="button" data-workout-action="planned-duration" data-block="${i}">Use Planned Duration</button>` : ''}
+    </fieldset>
     <div class="actions">
       ${activity.completedAt != null ? `<button type="button" data-workout-action="undo-activity" data-block="${i}">Undo completion</button>`
         : `${running ? '' : `<button type="button" data-workout-action="start-activity" data-block="${i}">Start timer</button>`}
           <button type="button" data-workout-action="finish-activity" data-block="${i}">Complete block</button>`}
       <button type="button" data-workout-action="next" data-block="${i}">Next block</button>
+      ${activity.startedAt != null || activity.completedAt != null || activity.durationSeconds != null || block.note ?
+        `<button type="button" data-workout-action="clear-activity" data-block="${i}">Clear activity log</button>` : ''}
     </div><label>Activity notes<textarea data-exercise-note="${i}">${esc(block.note)}</textarea></label>
   </details>`;
 }
@@ -131,7 +152,7 @@ function sessionBlocks(workout,history,library) {
   return sections.map(({label,html}) => label ? `<section class="exercise-group"><h3>${esc(label)}</h3>${html.join('')}</section>` : html.join('')).join('');
 }
 
-export function workoutLog(workout, plan, history, library = []) {
+export function workoutLog(workout, plan, history, library = [], embedded=false) {
   if (!workout) {
     if (!plan) return '<p>No workout assigned for this date.</p>';
     const preview = plan.blocks ? plan.blocks.map(({exercise,exerciseId,type,group,prescription}) => {
@@ -154,18 +175,18 @@ export function workoutLog(workout, plan, history, library = []) {
       ${workout.finishedAt ? (workout.startedAt ? ' · ' : '') + 'Finished ' + time(workout.finishedAt) : ''}
       ${duration ? ' · ' + duration + ' min' : ''}</small></p>` : ''}
     ${activities.length ? `<p>${activities.length-remainingActivities} of ${activities.length} activity blocks done</p>` : ''}
-    ${workout.restUntil > Date.now() ? `<p class="row" data-rest-timer><strong>Rest <span data-rest-clock>${clockLabel(Math.ceil((workout.restUntil-Date.now())/1000))}</span></strong>
+    ${!embedded && workout.restUntil > Date.now() ? `<p class="row" data-rest-timer><strong>Rest <span data-rest-clock>${clockLabel(Math.ceil((workout.restUntil-Date.now())/1000))}</span></strong>
       <button type="button" data-workout-action="clear-rest">End rest</button></p>` : ''}
     ${sessionBlocks(workout,history,library)}
     ${workout.sessionId ? `<label>Workout notes<textarea data-workout-note>${esc(workout.note)}</textarea></label>` : ''}
-    <div class="actions">${workout.result ? '<button type="button" data-workout-action="reopen">Reopen workout</button>'
-      : `<button id="workout-finish" type="button" data-workout-action="finish">${credited < planned || remainingActivities ? 'Finish early · record partial' : 'Finish workout'}</button>`}</div>
+    ${embedded ? '' : `<div class="actions">${workout.result ? '<button type="button" data-workout-action="reopen">Reopen workout</button>'
+      : `<button id="workout-finish" type="button" data-workout-action="finish">${credited < planned || remainingActivities ? 'Finish early · record partial' : 'Finish workout'}</button>`}</div>`}
   </div>`;
 }
 
-export function strengthView(history, selected) {
-  const options = [...history.entries()].sort((a,b) => identity(a[1].at(-1).exercise).localeCompare(identity(b[1].at(-1).exercise)));
-  const key = history.has(selected) ? selected : options[0]?.[0];
+export function strengthView(history, selected, {list=false,query=''}={}) {
+  const options = historyOptions(history,query);
+  const key = options.some(([id])=>id===selected) ? selected : options[0]?.[0];
   const sessions = history.get(key) ?? [];
   const exercise = sessions.at(-1)?.exercise;
   const unit = exercise?.unit;
@@ -177,22 +198,23 @@ export function strengthView(history, selected) {
   const max = metrics.length ? Math.max(...metrics.map(record => record.highest)) : null;
   const volume = metrics.some(record => Number.isFinite(record.volume)) ? metrics.reduce((sum,record) => sum+record.volume,0) : null;
   const volumeUnit = `${unit}·reps${mode === 'dumbbell' ? ' per dumbbell' : mode === 'side' ? ' per side' : ''}`;
-  return `<article><details id="strength-history"><summary><strong>Strength</strong></summary>
-    ${exercise ? `<label>Exercise<select data-strength-select aria-label="Exercise history">${options.map(([id,records]) =>
-      `<option value="${esc(id)}" ${id===key?'selected':''}>${esc(identity(records.at(-1).exercise))}</option>`).join('')}</select></label>
+  const optionsHtml=exercise ? `<label><span class="sr-only">Exercise</span><select data-strength-select aria-label="${list ? 'Exercise history' : 'Exercise progression'}">${options.map(([id,records]) =>
+      `<option value="${esc(id)}" ${id===key?'selected':''}>${esc(identity(records.at(-1).exercise))}</option>`).join('')}</select></label>` : '';
+  if (!exercise && list) return query.trim() ? '<p>No exercises match your search.</p>' : '<p>Completed working sets will appear here.</p>';
+  if (!list) return `<article><details id="strength-history" open><summary><strong>Exercise progression</strong></summary>
+    ${optionsHtml}
     ${max !== null ? `<p><strong>${chartLabel}</strong> · ${round(max,2)} ${chartUnit}</p>` : ''}
-    ${volume !== null ? `<p>Total working volume · ${round(volume,2)} ${volumeUnit}</p>` : '<p><small>Working sets and reps are shown for this load convention.</small></p>'}
-    ${max !== null ? chart(metrics.map(record => ({date:record.date,value:record.highest})),chartLabel,chartUnit) : ''}
+    ${volume !== null ? `<p>Total working volume · ${round(volume,2)} ${volumeUnit}</p>` : ''}
+    ${max !== null ? chart(metrics.map(record => ({date:record.date,value:record.highest})),chartLabel,chartUnit) : '<p>Completed working sets will appear here.</p>'}
+    </details></article>`;
+  return `${optionsHtml}
     ${sessions.slice().reverse().map(session => {
-      const sessionVolume = sessionLoads(session,unit)?.volume;
       return `<section class="measurement-record"><div class="row"><strong>${session.date} · ${session.rows.length} working sets</strong>
-        <button type="button" data-workout-date="${session.date}">Open workout</button></div>
+        ${session.remote ? '<small>Sheet history</small>' : `<button type="button" data-workout-date="${session.date}">Open workout</button>`}</div>
         ${session.rows.length ? `<p>${session.rows.map(row => performance(row,unit,mode)).join('<br>')}</p>` : ''}
         ${session.warmups.length ? `<p><small>Warm-up · ${session.warmups.map(row => performance(row,unit,mode)).join(', ')}</small></p>` : ''}
-        ${Number.isFinite(sessionVolume) ? `<p><small>Session volume · ${round(sessionVolume,2)} ${volumeUnit}</small></p>` : ''}
         ${session.blocks.map(block => block.note ? `<p class="record-note">${esc(block.note)}</p>` : '').join('')}
         ${session.blocks.map(block => block.skipped ? `<p><small>Skipped${block.skipReason ? ' · ' + esc(block.skipReason) : ''}</small></p>` : '').join('')}
       </section>`;
-    }).join('')}` : '<p>Completed working sets will appear here.</p>'}
-  </details></article>`;
+    }).join('')}`;
 }

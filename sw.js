@@ -1,4 +1,4 @@
-const version = '1.4.0';
+const version = '1.5.0';
 const cacheName = 'form-v' + version;
 const assets = [
   './', './index.html', './manifest.json', './icon.png', './style.css', './app.mjs?v=' + version,
@@ -7,6 +7,8 @@ const assets = [
   './training.mjs', './training-view.mjs', './body.mjs', './body-view.mjs', './inbody-view.mjs', './chart.mjs', './cardio.mjs', './hydration.mjs',
   './training-diagnostics.mjs?v=' + version,
   './workout-normalization.mjs', './training-feed.mjs', './adaptive-training.mjs', './adaptive-view.mjs',
+  './training-uploader.mjs', './training-canary.mjs', './training-sync-contract.mjs',
+  './workout-rounds.mjs', './workout-round-view.mjs', './form-views.mjs',
 ];
 const activities = ['wake','cardio','mobility','work','lift','steps','sleep','breakfast','smoothie','snack','dinner','dessert','morning','review','fuel','inbody'];
 

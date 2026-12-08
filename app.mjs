@@ -1,16 +1,21 @@
 import {mobility} from './fitness.mjs';
-import {addDays, completedReminderIds, currentZone, defaultTimes, enabledReminderIds, gymSlots, isDate, isTime, isWeekday, liftingDays, meals, monday, reminderIds, remindersFor, reminderTimeIds, reminderTimes, timeLabels, useSuggestedReminders, wallTime, weekday} from './routine.mjs';
+import {addDays, completedReminderIds, currentZone, defaultTimes, enabledReminderIds, gymSlots, isDate, isTime, isWeekday, liftingDays, meals, monday, reminderIds, reminderTimeIds, reminderTimes, timeLabels, useSuggestedReminders, wallTime, weekday} from './routine.mjs';
 import {snapshotMeal, ingredients, ingredientValue, dinnerOptions, nutrients} from './nutrition.mjs';
 import {esc, grocerySection, groceryText, ingredientSettings, mealDetails, nutritionSummary} from './meal-view.mjs';
 import {notifications} from './notifications.mjs';
 import {pendingSmoothieSupplements, pendingSupplementAmount, pendingSupplements, planSupplements, supplementDefaults, supplementRecord, supplements, supplementTarget, supplementValues} from './supplements.mjs';
 import {supplementDetails, supplementSettings, supplementStatus} from './supplement-view.mjs';
-import {addWorkoutSet, changeExercise, finishWorkout, fromKg, isPerformed, loads, round, strengthHistory, toKg, workoutPlan} from './training.mjs';
-import {clockLabel, strengthView, workoutLog} from './training-view.mjs';
-import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.4.0';
+import {addWorkoutSet, changeExercise, finishWorkout, fromKg, isPerformed, loads, mergeStrengthHistory, round, strengthHistory, toKg, workoutCounts, workoutPlan} from './training.mjs';
+import {clockLabel, historyOptions, strengthView, workoutLog} from './training-view.mjs';
+import {trainingDiagnostics} from './training-diagnostics.mjs?v=1.5.0';
 import {trainingFeed} from './training-feed.mjs';
-import {hasNewPlan, nextTrainingBlock, planSelection, queueWorkout, restAfterSet, startTraining, substituteTrainingExercise, timedBlock} from './adaptive-training.mjs';
-import {trainingOverview} from './adaptive-view.mjs';
+import {activityDurationSeconds, hasNewPlan, maxActivitySeconds, nextTrainingBlock, planSelection, queueWorkout, startTraining, substituteTrainingExercise, timedBlock} from './adaptive-training.mjs';
+import {planPreview, trainingOverview} from './adaptive-view.mjs';
+import {adjustWorkoutRest, advanceWorkoutRound, beginRoundRest, pinRoundSlots, roundEntries, selectWorkoutRound, workoutRound} from './workout-rounds.mjs';
+import {activeRoundView, completionLabel, workoutHeader, workoutProgress} from './workout-round-view.mjs';
+import {routineView, progressView, sessionHistory} from './form-views.mjs';
+import {pruneTrainingQueue, trainingAcknowledgedSequence, trainingSyncState, trainingSyncSummary, trainingUploader, trainingUploads} from './training-uploader.mjs';
+import {productionCanary} from './training-canary.mjs';
 import {compositionValue, measuredNumber, newInBodyRecords, parseInBody} from './body.mjs';
 import {bodyHistory, readMeasurement, units, weighIn} from './body-view.mjs';
 import {compositionSection, readComposition} from './inbody-view.mjs';
@@ -28,8 +33,12 @@ function localClock() { return wallTime(Date.now(), currentZone()); }
 let {date:today} = localClock();
 let selected = today;
 let view = 'training';
+let trainingPanel = 'round';
+let reviewRound;
 let ingredient = 'egg';
 let strengthSelection;
+let historySelection, historyQuery='';
+let compositionMetric='weight';
 let bodyRange = '30';
 const measurementDates = {};
 let compositionId, compositionDate, inBodyPreview, inBodyMessage;
@@ -40,6 +49,7 @@ function load() {
   const existing = Boolean(db.start || db.reminders || db.mealTimes || localStorage.getItem('form-notification-token'));
   db.start ||= today;
   db.days ||= {};
+  db.preferences ||= {};
   db.ingredients ||= {};
   db.mealTimes ||= {};
   db.body = {unit:'lb', weights:{}, composition:{}, mobility:{}, ...db.body};
@@ -48,12 +58,31 @@ function load() {
   db.reminders.activityEnabled = {inbody:true,...db.reminders.activityEnabled};
 }
 load();
-const latestActive = Object.entries(db.days)
+function activeSession() { return Object.entries(db.days)
   .filter(([date,entry]) => isDate(date) && entry?.workout?.sessionId && !entry.workout.result)
-  .sort((a,b) => (b[1].workout.startedAt ?? 0)-(a[1].workout.startedAt ?? 0))[0];
+  .sort((a,b) => (b[1].workout.startedAt ?? 0)-(a[1].workout.startedAt ?? 0))[0]; }
+const latestActive = activeSession();
 if (latestActive) selected = latestActive[0];
-const save = (data = db) => localStorage.setItem(storageKey, JSON.stringify(data));
+const save = (data = db) => {
+  pruneTrainingQueue(data.trainingOutbox,localStorage);
+  localStorage.setItem(storageKey,JSON.stringify(data));
+};
 const day = date => db.days[date] ?? {tasks:{}};
+const uploader = trainingUploader({
+  storage:localStorage, getOutbox:()=>read().trainingOutbox,
+  getToken:()=>localStorage.getItem('form-notification-token'),
+  foreground:()=>!document.hidden, online:()=>navigator.onLine, onChange:updateSyncLabels, locks:navigator.locks,
+});
+const canary = productionCanary({
+  storage:localStorage, readDb:read, getToken:()=>localStorage.getItem('form-notification-token'),
+  root:()=>app.querySelector('[data-production-canary]'), locks:navigator.locks, onVerified:updateSyncLabels,
+});
+function updateSyncLabels() {
+  const badge=app.querySelector('[data-training-sync-state]');
+  if (badge) badge.textContent=trainingSyncState(db.trainingOutbox,day(selected).workout?.sessionId,localStorage);
+  const summary=app.querySelector('[data-training-sync-summary]');
+  if (summary) summary.textContent=trainingSyncSummary(db.trainingOutbox,localStorage);
+}
 const feed = trainingFeed({storage:localStorage, getToken:()=>localStorage.getItem('form-notification-token'), onChange:updateTrainingFromFeed});
 let libraryRendered;
 const fallbackPlan = date => workoutPlan(date,week(date));
@@ -67,22 +96,25 @@ function overview() {
 function updateTrainingFromFeed() {
   if (view !== 'training') return;
   const area = app.querySelector('[data-training-overview]');
-  if (!area) return;
   const workout = day(selected).workout;
   if (workout && libraryRendered !== feed.library() &&
       !app.contains(document.activeElement?.closest('input,textarea,select'))) {
     render();
     return;
   }
-  const weekOpen = area.querySelector('details')?.open;
-  area.innerHTML = overview();
-  if (weekOpen) area.querySelector('details').open = true;
+  if (area) area.innerHTML = overview();
   if (!workout) app.querySelector('[data-training-log]').innerHTML = trainingLog(null);
 }
 function trainingLog(workout) {
   const selection = selectedPlan(selected);
-  if (!workout && selection.loading && navigator.onLine) return '<p role="status">Loading the Sheet plan…</p>';
-  return workoutLog(workout,selection.plan,workout ? strengthHistory(db.days,selected) : new Map(),feed.library());
+  if (!workout) return selection.loading && navigator.onLine ? '<p role="status">Loading your workout…</p>' : planPreview(selection.plan);
+  const history = strengthHistory(db.days,selected);
+  if (workout.sessionId && !workout.result && trainingPanel!=='details') {
+    return activeRoundView({workout,history,library:feed.library(),panel:trainingPanel,review:reviewRound});
+  }
+  const embedded=Boolean(workout.sessionId && !workout.result);
+  return (embedded ? '<button type="button" data-training-panel="round">Back to round logger</button>' : '') +
+    workoutLog(workout,selection.plan,history,feed.library(),embedded);
 }
 function refreshTraining() {
   if (!document.hidden) void feed.refresh(selected,{online:navigator.onLine}).catch(() => {});
@@ -90,6 +122,7 @@ function refreshTraining() {
 function openTraining(date) {
   selected = date;
   view = 'training';
+  trainingPanel = 'round';
   render();
   scrollTo(0,0);
   refreshTraining();
@@ -98,6 +131,31 @@ function editDay(date) {
   const result = db.days[date] ||= {tasks:{}};
   result.tasks ||= {};
   return result;
+}
+const localSessionIds = () => new Set(Object.entries(db.days).flatMap(([date,entry]) =>
+  entry.workout ? [date,entry.workout.sessionId].filter(Boolean) : []));
+
+function selectedStrengthHistory(selection=strengthSelection,query='') {
+  const base=strengthHistory(db.days);
+  const options=historyOptions(base,query);
+  const key=options.some(([id])=>id===selection) ? selection : options[0]?.[0];
+  if (!key) return base;
+  const local=base.get(key), exercise=local.at(-1).exercise;
+  if (navigator.onLine && !document.hidden && !exercise.setup && !exercise.id.startsWith('custom:')) {
+    base.set(key,mergeStrengthHistory(local,feed.history(exercise.id),exercise,localSessionIds()));
+    const sourceView=view;
+    void feed.refreshHistory(exercise.id).then(changed=>{
+      if (!changed || view!==sourceView) return;
+      if (view==='history' && !document.activeElement?.matches('[data-strength-select]')) refreshHistoryResults();
+      if (view==='progress' && !app.contains(document.activeElement?.closest('input,textarea,select'))) render();
+    });
+  }
+  return base;
+}
+const historyResults=()=>strengthView(selectedStrengthHistory(historySelection,historyQuery),historySelection,{list:true,query:historyQuery});
+function refreshHistoryResults() {
+  const results=app.querySelector('[data-history-results]');
+  if (results) results.innerHTML=historyResults();
 }
 const settings = () => db.reminders;
 const hydrationTarget = () => hydrationAmount(db.hydrationTarget) ?? defaultHydrationTarget;
@@ -133,7 +191,8 @@ function schedule() {
     const date = addDays(today, offset);
     const entry = day(date);
     const slot = gymSlot(date, entry);
-    const done = completedReminderIds(entry.tasks,weekday(date),active.includes('fuel'));
+    const tasks = entry.proteinShake?.done ? {...entry.tasks,smoothie:{done:true}} : entry.tasks;
+    const done = completedReminderIds(tasks,weekday(date),active.includes('fuel'));
     const snoozes = Object.fromEntries(Object.entries(entry.snoozes ?? {}).filter(([id, until]) =>
       reminderIds.includes(id) && until > now - 5 * 60000 && until <= now + 35 * 60000));
     const plan = date < today ? entry.supplementPlan : supplementPlan(date);
@@ -244,64 +303,6 @@ function addDrink(drink) {
   if (date !== selected) resume();
   else render();
 }
-const routineSections = [
-  ['morning','Morning routine',['wake','inbody','cardio','mobility']],
-  ['first-meal','First meal',['breakfast']],
-  ['during-day','During the day',['work','smoothie','snack','fuel']],
-  ['training','Weight training',['lift','recovery']],
-  ['evening-meal','Evening meal',['dinner']],
-  ['evening','Evening routine',['dessert','steps','sleep','bedtime']],
-];
-
-function activities(date, cardio) {
-  const entry = day(date);
-  const dow = weekday(date);
-  const w = week(date) - 1;
-  const items = {};
-  function add(id, title, brief, steps = []) { items[id] = {id, title, brief, steps}; }
-  add('wake','Wake up and hydrate','Water and daylight',['Drink water, get some daylight and get ready to move.']);
-  if (dow === (settings().inbodyDay ?? 0)) add('inbody',timeLabels.inbody,'',[
-    'Use the bathroom first.',
-    'Measure before breakfast, exercise and showering.',
-    'Maintain normal hydration the previous day.',
-    'Use consistent measurement conditions.',
-    'Import your InBody CSV. You can also record waist circumference and notes.',
-  ]);
-  add('cardio','Cardio',cardio.brief,[
-    ...(cardio.optional ? ['Keep it gentle or take a rest day.'] : []),
-    'Use a stationary bike, treadmill walking, an elliptical or outdoor walking.',
-    'Avoid HIIT and running during initial reconditioning. Shorter sessions or splitting the minutes across the day are fine.',
-  ]);
-  add('mobility','Mobility',`${w ? 20 : 15} min`,[
-    ...(w ? [] : ['Use the shorter end of each block in week 1.']), ...mobility,
-  ]);
-  if ((dow >= 1 && dow <= 5) || entry.tasks.work) {
-    add('work','Start work','Workday',[
-      'Get set up for work. Take easy movement breaks during the day.',
-    ]);
-  }
-  const {plan} = selectedPlan(date);
-  if (entry.workout || plan || liftingDays[dow] && !feed.current(date).known) {
-    add('lift',entry.workout?.title ?? plan?.title ?? 'Weight training','View plan and log sets');
-  } else {
-    add('recovery',dow === 0 ? 'Rest' : 'Active recovery',dow === 0 ? 'Gentle mobility' : 'Easy movement',[
-      'Do your mobility routine or take an easy walk as tolerated.',
-    ]);
-  }
-  for (const id of meals) {
-    const snapshot = entry.meals?.[id]?.snapshot;
-    if (snapshot || entry.tasks[id]) add(id,timeLabels[id],
-      !snapshot || id === 'smoothie' || snapshot.name === timeLabels[id] ? 'Recipe and portions' : snapshot.name);
-  }
-  add('steps','Walk',`Optional · ${[4000,5000,6000,7000][w].toLocaleString()} steps`,[
-    'Adjust steps for knee tolerance. Take movement breaks every 60–90 minutes at work.',
-  ]);
-  add('fuel','Hydration','',['Eat regular meals and hydrate throughout the day.']);
-  add('sleep','Wind down','Get ready for bed',['End work, set out anything you need for tomorrow and begin winding down.']);
-  add('bedtime','Bedtime','End of your routine',['Log bedtime with this evening’s routine, even after midnight.']);
-  return items;
-}
-
 function trainingTime(date, entry) {
   const slot = gymSlot(date,entry);
   return `<div class="training-time"><label class="field"><span>Training time</span><select data-gym-slot>
@@ -309,9 +310,32 @@ function trainingTime(date, entry) {
     </select></label>${slot === 'custom' ? `<label class="field"><span>Custom training time</span>
     <input type="time" data-gym-time value="${isTime(entry.gymTime) ? entry.gymTime : ''}"></label>` : ''}</div>`;
 }
-const displayDate = date => new Intl.DateTimeFormat(undefined, {
-  dateStyle:'full', timeZone:'UTC',
-}).format(new Date(date + 'T12:00:00Z'));
+function localActivities(workout) {
+  const entry=day(selected);
+  const blocks=workout?.blocks ?? selectedPlan(selected).plan?.blocks ?? [];
+  const cardio=cardioPlan(week(selected),selected);
+  const items=[
+    {id:'cardio',title:'Cardio',brief:cardio.brief,steps:['Stationary bike, treadmill walking, elliptical or outdoor walking.']},
+    {id:'mobility',title:'Mobility',brief:`${week(selected)===1 ? 15 : 20} min`,steps:mobility},
+    {id:'steps',title:'Walk',brief:`Optional · ${[4000,5000,6000,7000][week(selected)-1].toLocaleString()} steps`,steps:[]},
+  ].filter(item=>!blocks.some(block=>block.type===item.id) || entry.tasks?.[item.id] || (item.id==='cardio' && entry.cardioSessions?.length));
+  return `<section id="training-activities"><details id="other-training"><summary>Other activity &amp; training reminders</summary>
+    ${trainingTime(selected,entry)}${items.map(item=>card(item,entry,[],cardio)).join('')}</details></section>`;
+}
+
+function renderWorkoutDock() {
+  const dock=document.querySelector('[data-workout-dock]');
+  const active=activeSession();
+  const show=active && (view!=='training' || active[0]!==selected);
+  document.body.classList.toggle('has-workout-dock',Boolean(show));
+  if (!show) { dock.innerHTML=''; return; }
+  const [date,{workout}]=active;
+  const {credited,planned}=workoutProgress(workout);
+  const remaining=Math.max(0,Math.ceil((workout.restUntil-Date.now())/1000)) || 0;
+  dock.innerHTML=`<button type="button" data-training-date="${date}"><span><strong>Resume workout</strong>
+    <small>${esc(workout.title)} · ${credited}/${planned} work sets</small></span>
+    <b data-dock-rest ${remaining ? '' : 'hidden'}>${clockLabel(remaining)}</b><span aria-hidden="true">›</span></button>`;
+}
 
 function card(item, entry, scheduled, cardio) {
   const {id, title, brief, steps} = item;
@@ -352,90 +376,96 @@ function card(item, entry, scheduled, cardio) {
 
 function render() {
   const openIds = [...app.querySelectorAll('details[open][id]')].map(item => item.id);
-  const collapsedSections = new Set([...app.querySelectorAll('.routine-section:not([open])')].map(item => item.id));
-  for (const button of document.querySelectorAll('[data-view]')) {
+  const workout=day(selected).workout;
+  const active=view==='training' && workout?.sessionId && !workout.result;
+  const logging=active && trainingPanel!=='dashboard';
+  document.documentElement.dataset.theme=db.preferences.theme==='light' ? 'light' : 'dark';
+  document.querySelector('meta[name="theme-color"]').content=db.preferences.theme==='light' ? '#F1F3ED' : '#121416';
+  document.body.classList.toggle('logging',Boolean(logging));
+  for (const button of document.querySelectorAll('nav [data-view]')) {
     if (button.dataset.view === view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
   if (view === 'training') {
     libraryRendered = feed.library();
-    app.innerHTML = `<h1>Training</h1>
-      <div class="row"><input aria-label="Training date" type="date" data-training-picker value="${selected}">
-        <button type="button" data-training-date="${today}">Today</button></div>
-      <article data-training-overview>${overview()}</article>
-      <article data-training-log>${trainingLog(day(selected).workout)}</article>`;
+    app.innerHTML = logging ? `${workoutHeader(workout,trainingPanel)}<section data-training-log>${trainingLog(workout)}</section>` :
+      `<div class="row"><h1>Training</h1><input class="date-compact" aria-label="Training date" type="date" data-training-picker value="${selected}"></div>
+      <section data-training-overview>${overview()}</section>${active ? `<button type="button" class="primary-button start-workout" data-training-panel="round">Resume workout</button>
+      <small data-training-sync-state>${esc(trainingSyncState(db.trainingOutbox,workout.sessionId,localStorage))}</small>` :
+      `<section data-training-log>${trainingLog(workout)}</section>`}
+      ${localActivities(workout)}`;
   } else if (view === 'settings') {
-    app.innerHTML = `<h1>Settings</h1><label>Program start <input type="date" data-program-start value="${esc(db.start)}"></label>
+    app.innerHTML = `<h1>Settings</h1><article><h2>Preferences</h2>
+      <label class="field">Appearance <select aria-label="Appearance" data-theme><option value="dark">Dark</option>
+        <option value="light" ${db.preferences.theme==='light' ? 'selected' : ''}>Light</option></select></label>
+      <label class="check-row"><input type="checkbox" data-nutrition-preference ${db.preferences.nutrition!==false ? 'checked' : ''}>Show meal checkoffs in Routine</label>
+      <label class="field">Program start <input type="date" data-program-start value="${esc(db.start)}"></label></article>
       ${push.html(settings(), db.mealTimes)}
       ${diagnostics.html()}
+      <article><h2>Training sync</h2><p data-training-sync-summary>${esc(trainingSyncSummary(db.trainingOutbox,localStorage))}</p>
+        <button type="button" data-action="training-sync-now">Sync Now</button>
+        <p><small role="status" data-training-sync-message>${trainingUploads.enabled ? '' : 'Uploads are disabled in this release.'}</small></p></article>
+      ${canary.html()}
       ${hydrationSettings(hydrationTarget())}
       ${supplementSettings(db.supplementSettings)}
-      ${grocerySection(today,db,supplementPlan)}${ingredientSettings(db.ingredients,ingredient)}
-      <button data-action="export">Export history and notes</button>
-      <p><small>Workout, meal and measurement records stay on this device. Export a copy before clearing website data.</small></p>`;
+      <article><h2>Backups</h2><button data-action="export">Export history and notes</button>
+      <p><small>Workout, meal and measurement records stay on this device.</small></p></article>
+      <article><h2>Recipe archive</h2><button type="button" data-view="nutrition-archive">Open recipes and nutrition logs</button></article>`;
+  } else if (view === 'progress') {
+    app.innerHTML=progressView({days:db.days,today,body:db.body,compositionMetric,
+      strength:strengthView(selectedStrengthHistory(),strengthSelection),
+      inbody:compositionSection(db.body,compositionDate ?? today,compositionId,inBodyPreview,inBodyMessage,false),
+      measurements:bodyHistory(db.body,today,bodyRange,measurementDates)+`<article>${weighIn(db.body,selected)}</article>`,
+      cardio:cardioHistory(db.days,today),hydration:hydrationHistory(db.days,today)});
   } else if (view === 'history') {
-    const dates = Object.keys(db.days).filter(isDate).filter(date => date <= today).sort().reverse();
-    app.innerHTML = '<h1>History</h1>' + strengthView(strengthHistory(db.days),strengthSelection)
-      + cardioHistory(db.days,today) + hydrationHistory(db.days,today) + bodyHistory(db.body,today,bodyRange,measurementDates)
-      + compositionSection(db.body,compositionDate ?? today,compositionId,inBodyPreview,inBodyMessage) + (dates.length ? dates.map(date => {
-      const entry = day(date);
-      const count = Object.values(entry.tasks).filter(task => task?.done).length;
-      return `<article><div class="row"><button data-date="${date}">${esc(displayDate(date))}</button>
-        ${entry.workout ? `<button type="button" data-workout-date="${date}" aria-label="Open workout for ${esc(displayDate(date))}">Open workout</button>` : ''}
-        </div><p>${count} completed</p></article>`;
-    }).join('') : '<p>No history yet.</p>');
+    app.innerHTML=sessionHistory(db.days,today,historyResults(),historyQuery);
+  } else if (view === 'nutrition-archive') {
+    const entry=day(selected);
+    app.innerHTML=`<h1>Recipe archive</h1><label>Date <input type="date" data-date-picker value="${selected}"></label>
+      ${nutritionSummary(entry)}
+      ${meals.filter(id=>entry.meals?.[id] || entry.tasks?.[id]).map(id=>card({id,title:timeLabels[id],brief:'Saved meal',steps:[]},entry,[],null)).join('')}
+      <details><summary>Recipes and grocery list</summary>
+        ${selected>=today ? '<button type="button" data-action="load-recipes">Show recipes for this day</button>' : ''}
+        ${grocerySection(today,db,supplementPlan)}${ingredientSettings(db.ingredients,ingredient)}</details>`;
   } else {
-    if (selected >= today && meals.some(id => !day(selected).meals?.[id]?.snapshot)) { captureMeals(selected); save(); }
     captureSupplementPlan(selected);
     const entry = day(selected);
-    const cardio = cardioPlan(week(selected),selected);
-    const items = activities(selected,cardio);
-    const required = Object.keys(items).filter(id => id !== 'steps' && id !== 'inbody' && !(id === 'cardio' && cardio.optional));
-    const count = required.filter(id => entry.tasks[id]?.done).length;
-    const slot = gymSlot(selected, entry);
-    const enabled = enabledReminderIds(settings());
-    const scheduled = settings().enabled ? remindersFor(selected,slot,reminderTimes(settings(),db.mealTimes),[],entry.gymTime,settings().inbodyDay)
-      .filter(item => enabled.includes(item.id) && (!item.group || settings()[item.group])) : [];
-    app.innerHTML = `<small>Program week ${week(selected)} of 4</small><h1>${selected === today ? 'Today' : 'Daily routine'}</h1>
-      <p>${esc(displayDate(selected))}</p>
-      <div class="row"><input aria-label="Routine date" type="date" data-date-picker value="${selected}"><button data-date="${today}">Today</button>
-        ${selected === today && localClock().time < '02:00' ? `<button data-previous-bedtime>Previous evening bedtime</button>` : ''}</div>
-      <p>${count} of ${required.length} complete</p><progress aria-label="Daily completion" max="${required.length}" value="${count}"></progress>
-      ${nutritionSummary(entry)}
-      ${routineSections.map(([key,title,ids]) => {
-        const cards = ids.filter(id => items[id]).map(id => card(items[id],entry,scheduled,cardio));
-        if (!cards.length) return '';
-        return `<details class="routine-section" id="routine-${key}" ${collapsedSections.has('routine-' + key) ? '' : 'open'}>
-          <summary><h2>${title}</h2></summary>
-          ${key === 'training' && items.lift ? trainingTime(selected,entry) : ''}${cards.join('')}
-        </details>`;
-      }).join('')}`;
+    app.innerHTML=routineView({entry,selected,today,nutrition:db.preferences.nutrition!==false,
+      hydration:hydrationTracker(entry.hydration,hydrationTarget(),hydrationTotals(entry.hydration)),
+      supplements:[...new Set(Object.values(supplements).map(item=>item.activity))].map(id=>supplementDetails(id,entry,true)).join('')});
   }
   for (const id of openIds) {
     const details = document.getElementById(id);
     if (details) details.open = true;
   }
   push.status();
+  renderWorkoutDock();
   if (view === 'settings') void diagnostics.refreshVersion();
 }
 
 function openActivity(id, date) {
   if (!isDate(date)) return;
-  if (id === 'lift') { openTraining(date); return; }
+  if (['lift','cardio','mobility','steps'].includes(id)) {
+    openTraining(date);
+    const workout=day(date).workout;
+    const index=workout?.blocks.findIndex(block=>block.type===id) ?? -1;
+    if (index>=0 && workout.sessionId && !workout.result) jumpToRound('block:'+workout.blocks[index].planBlockIndex,0);
+    else if (id!=='lift') document.getElementById('training-activities')?.scrollIntoView({block:'start'});
+    return;
+  }
+  if (id==='inbody') { openComposition(date); return; }
   view = 'today';
   selected = date;
   render();
   if (id === 'review') { scrollTo(0,0); return; }
-  const detail = document.getElementById(id === 'morning' ? 'routine-morning' : 'details-' + id);
+  const detail = document.getElementById(id==='fuel' ? 'routine-hydration' : id==='smoothie' ? 'routine-supplements'
+    : meals.includes(id) || id==='review' ? 'routine-nutrition' : 'routine-checklist');
   if (detail) {
-    const section = detail.closest('.routine-section');
-    if (section) section.open = true;
-    detail.open = true;
-    (detail.closest('article') ?? detail).scrollIntoView({block:'start'});
-    detail.querySelector('summary').tabIndex = -1;
-    detail.querySelector('summary').focus({preventScroll:true});
-  } else if (id === 'inbody') {
-    openComposition(date);
+    detail.scrollIntoView({block:'start'});
+    detail.tabIndex=-1;
+    detail.focus({preventScroll:true});
+  } else {
+    scrollTo(0,0);
   }
 }
 
@@ -454,22 +484,122 @@ function updateLiftCompletion(entry, done) {
     if (done) {
       if (!entry.workout.result) finishWorkout(entry.workout,entry.workout.sessionId || selected === today ? Date.now() : null);
       delete entry.workout.restUntil;
+      delete entry.workout.roundRest;
+      delete entry.workout.restTotalSeconds;
     } else {
       delete entry.workout.result;
       delete entry.workout.finishedAt;
       delete entry.workout.durationMs;
     }
   }
-  if (entry.workout) queueWorkout(db,entry.workout);
+  if (entry.workout) queueWorkout(db,entry.workout,trainingAcknowledgedSequence(localStorage,entry.workout.sessionId));
   syncChange();
+  void uploader.flush();
   render();
 }
 
 function saveWorkout(workout, redraw = true) {
   if (workout.result) finishWorkout(workout,workout.finishedAt);
-  queueWorkout(db,workout);
+  queueWorkout(db,workout,trainingAcknowledgedSequence(localStorage,workout.sessionId));
   save();
+  void uploader.flush();
   if (redraw) render();
+}
+
+function jumpToRound(key,number) {
+  const workout=day(selected).workout;
+  if (!workout?.sessionId || workout.result) return;
+  if (workout.restUntil>Date.now() || trainingPanel==='review') {
+    reviewRound={key,round:number};
+    trainingPanel='review';
+  } else {
+    if (!selectWorkoutRound(workout,key,number)) return;
+    trainingPanel='round';
+    save();
+  }
+  render();
+  window.scrollTo(0,0);
+}
+
+function focusPendingExercise(workout,after=-1) {
+  const current=workoutRound(workout);
+  if (!current || workout.restUntil>Date.now()) return;
+  const pending=roundEntries(current.group,current.round).filter(item=>item.state==='pending');
+  const next=pending.find(item=>item.index>after) ?? pending[0];
+  if (!next) return;
+  const row=app.querySelector(`[data-round-exercise="${next.index}"]`);
+  const button=row?.querySelector('[data-round-editor] [data-round-action="log"]');
+  button?.focus({preventScroll:true});
+  const visibleBottom=window.visualViewport ? window.visualViewport.height+window.visualViewport.offsetTop : window.innerHeight;
+  if (button && button.getBoundingClientRect().bottom>visibleBottom-12) row.scrollIntoView({block:'nearest'});
+}
+
+function handleRoundAction(data) {
+  const workout=day(selected).workout;
+  if (!workout?.sessionId || workout.result) return;
+  if (data.roundAction==='end-rest') {
+    advanceWorkoutRound(workout);
+    trainingPanel='round';
+    save();
+    render();
+    focusPendingExercise(workout);
+    return;
+  }
+  const index=Number(data.block);
+  const block=workout.blocks[index];
+  if (!block || timedBlock(block)) return;
+  const row=block.rows[Number(data.row)];
+  const current=workoutRound(workout);
+  if (data.roundAction==='skip-exercise') {
+    block.skipped=!block.skipped;
+  } else if (data.roundAction==='skip-set' && row && !row.done) {
+    row.roundSkipped=!row.roundSkipped;
+  } else if (data.roundAction==='log' && row) {
+    if (isPerformed(row,block.exercise.mode)) {
+      row.done=false;
+      delete row.completedAt;
+    } else {
+      if (!isPerformed({...row,done:true},block.exercise.mode)) {
+        const field=!row.reps ? 'reps' : 'load';
+        app.querySelector(`[data-set-value="${field}"][data-block="${index}"][data-row="${data.row}"]`)?.focus();
+        return;
+      }
+      row.done=true;
+      row.completedAt=Date.now();
+      delete row.roundSkipped;
+    }
+  } else return;
+  const advanced=trainingPanel!=='review' && beginRoundRest(workout,current,Date.now());
+  saveWorkout(workout);
+  if (advanced && workout.roundRest) {
+    window.scrollTo(0,0);
+    app.querySelector('.rest-screen h2')?.focus({preventScroll:true});
+  }
+  if (row?.kind!=='warm' && trainingPanel==='round') focusPendingExercise(workout,index);
+}
+
+function readActivityDuration(fields,activity,report=false) {
+  const minutes=fields.querySelector('[data-activity-duration="minutes"]');
+  const seconds=fields.querySelector('[data-activity-duration="seconds"]');
+  minutes.setCustomValidity('');
+  seconds.setCustomValidity('');
+  for (const field of [minutes,seconds]) {
+    if (!field.validity.valid) {
+      if (report) field.reportValidity();
+      return undefined;
+    }
+  }
+  let duration=activityDurationSeconds(minutes.value,seconds.value);
+  if (duration===null && report && activity.startedAt!=null) {
+    duration=Math.max(0,Math.floor((Date.now()-activity.startedAt)/1000));
+  }
+  if (duration===undefined || duration>maxActivitySeconds) {
+    minutes.setCustomValidity('Enter a duration of up to 24 hours.');
+  } else if (duration===null && (report || activity.completedAt!=null)) {
+    minutes.setCustomValidity('Enter a duration, use the planned duration when available, or start the timer.');
+  } else return duration;
+  if (report) minutes.reportValidity();
+  return undefined;
 }
 
 function workoutAction(data) {
@@ -481,32 +611,43 @@ function workoutAction(data) {
     const last = Object.keys(db.days).filter(date => isDate(date) && date < selected).sort().reverse()
       .map(date => db.days[date].workout).find(workout => workout?.title === plan.title &&
         workout.planSnapshot?.source !== 'sheet');
-    entry.workout = startTraining(selected,selection,strengthHistory(db.days,selected),Date.now(),last);
-    if (entry.tasks.lift?.done) finishWorkout(entry.workout,Date.now());
+    entry.workout = startTraining(selected,selection,strengthHistory(db.days,selected),Date.now(),last,localSessionIds());
+    trainingPanel='round';
     saveWorkout(entry.workout);
-    openExercise(0);
+    window.scrollTo(0,0);
     return;
   }
   const workout = entry.workout;
   if (!workout) return;
   const index = Number(data.block);
   const block = workout.blocks[index];
+  const current=workout.sessionId && !workout.result ? workoutRound(workout) : null;
   switch (data.workoutAction) {
-    case 'finish': updateLiftCompletion(entry,true); return;
+    case 'finish': {
+      const {total,done}=workoutProgress(workout);
+      if (done<total && !window.confirm('Finish this workout as partial? Your logged sets and activities will be saved.')) return;
+      updateLiftCompletion(entry,true); return;
+    }
     case 'reopen': updateLiftCompletion(entry,false); return;
-    case 'clear-rest': delete workout.restUntil; break;
+    case 'clear-rest':
+      if (workout.roundRest) { advanceWorkoutRound(workout); save(); render(); return; }
+      delete workout.restUntil; break;
     case 'start-activity':
       if (timedBlock(block)) block.activity.startedAt ||= Date.now();
       break;
+    case 'planned-duration':
+      if (!timedBlock(block) || !(block.prescription?.durationSeconds>0)) return;
+      block.activity.durationSeconds=block.prescription.durationSeconds;
+      break;
     case 'finish-activity':
       if (timedBlock(block) && block.activity.completedAt == null) {
+        const fields=app.querySelector(`[data-duration-fields][data-block="${index}"]`);
+        const duration=readActivityDuration(fields,block.activity,true);
+        if (duration===undefined) return;
         const now = Date.now();
-        if (block.activity.durationSeconds === null && block.activity.startedAt == null) {
-          document.querySelector(`[data-activity-duration][data-block="${index}"]`)?.focus();
-          return;
-        }
-        block.activity.durationSeconds ??= Math.max(0,Math.floor((now-block.activity.startedAt)/1000));
+        block.activity.durationSeconds=duration;
         block.activity.completedAt = now;
+        beginRoundRest(workout,current,now);
       }
       break;
     case 'undo-activity':
@@ -515,10 +656,23 @@ function workoutAction(data) {
         delete block.activity.startedAt;
       }
       break;
+    case 'clear-activity':
+      if (timedBlock(block)) {
+        block.activity = {id:block.activity.id,durationSeconds:null};
+        delete block.note;
+      }
+      break;
     case 'next': {
+      if (trainingPanel==='round' && current) {
+        advanceWorkoutRound(workout);
+        save();
+        render();
+        return;
+      }
       const next = nextTrainingBlock(workout,index);
       if (next >= 0) {
-        document.getElementById('exercise-' + index).open = false;
+        const detail=document.getElementById('exercise-' + index);
+        if (detail) detail.open=false;
         openExercise(next);
       } else {
         const finish = document.getElementById('workout-finish');
@@ -549,10 +703,22 @@ function workoutAction(data) {
     case 'work': addWorkoutSet(block,'work'); break;
   }
   saveWorkout(workout);
+  if (trainingPanel==='round' && data.workoutAction==='warm') {
+    const warmups=document.getElementById('round-warmups-'+index);
+    if (warmups) {
+      document.getElementById('round-options-'+index).open=false;
+      warmups.open=true;
+      warmups.querySelector('input')?.focus();
+    }
+  }
 }
 
 function openWeighIn(date) {
-  openActivity('wake',date);
+  selected=date;
+  view='progress';
+  render();
+  const field=document.querySelector('[data-weigh]');
+  field?.scrollIntoView({block:'center'});
   document.querySelector('[data-weigh]')?.focus({preventScroll:true});
 }
 function activityLink(url = location.href) {
@@ -575,7 +741,7 @@ function exportHistory() {
 function openComposition(date) {
   compositionDate = date;
   compositionId = undefined;
-  view = 'history';
+  view = 'progress';
   render();
   const panel = document.getElementById('body-composition');
   panel.open = true;
@@ -600,7 +766,46 @@ document.addEventListener('click', async event => {
   const target = event.target.closest('button');
   if (!target) return;
   const data = target.dataset;
-  if (data.openComposition !== undefined) { openComposition(selected); return; }
+  if (data.restAdjust) {
+    const workout=day(selected).workout;
+    if (workout && adjustWorkoutRest(workout,Number(data.restAdjust),Date.now())) {
+      save();
+      render();
+      app.querySelector(`[data-rest-adjust="${data.restAdjust}"]`)?.focus({preventScroll:true});
+    }
+    return;
+  }
+  if (data.roundAction) { handleRoundAction(data); return; }
+  if (data.roundGroup) {
+    const inPicker=Boolean(target.closest('.round-picker'));
+    jumpToRound(data.roundGroup,Number(data.roundNumber));
+    if (inPicker) app.querySelector('.round-picker [aria-current="step"]')?.focus({preventScroll:true});
+    return;
+  }
+  if (data.trainingPanel) {
+    if (data.trainingPanel==='review-current') {
+      const current=workoutRound(day(selected).workout);
+      if (current) {
+        trainingPanel='review';
+        jumpToRound(current.group.key,current.round);
+      }
+    } else {
+      document.getElementById('active-workout-menu')?.removeAttribute('open');
+      trainingPanel=data.trainingPanel;
+      render(); window.scrollTo(0,0);
+    }
+    return;
+  }
+  if (data.mealCount) {
+    const entry=editDay(selected);
+    const meals=entry.routineMeals ||= [{},{},{}];
+    if (data.mealCount==='add') meals.push({});
+    else if (meals.length && !meals.at(-1).done && !meals.at(-1).note) meals.pop();
+    save(); render(); return;
+  }
+  if (data.canaryAction==='submit') { void canary.submit(); return; }
+  if (data.canaryAction==='copy') { void canary.copy(); return; }
+  if (data.openComposition !== undefined) { openComposition(view==='progress' ? today : selected); return; }
   if (data.inbodyImport !== undefined || data.inbodyCancel !== undefined) {
     if (data.inbodyImport !== undefined && inBodyPreview) {
       const added = newInBodyRecords(db.body.composition,inBodyPreview.records);
@@ -689,7 +894,7 @@ document.addEventListener('click', async event => {
     delete db.body[kind][date];
     save(); render(); return;
   }
-  if (data.view === 'training') { openTraining(selected); return; }
+  if (data.view === 'training') { openTraining(view==='training' ? selected : activeSession()?.[0] ?? today); return; }
   if (data.view) { view = data.view; if (view === 'today') selected = today; render(); scrollTo(0,0); }
   if (isDate(data.date)) { view = 'today'; selected = data.date; render(); scrollTo(0,0); }
   if (data.previousBedtime !== undefined) openActivity('bedtime', addDays(today,-1));
@@ -705,7 +910,21 @@ document.addEventListener('click', async event => {
   if (data.action === 'run-training-diagnostics') void diagnostics.run();
   if (data.action === 'copy-training-diagnostics') void diagnostics.copy();
   if (data.action === 'force-training-update') void diagnostics.forceUpdate();
+  if (data.action === 'training-sync-now') {
+    const message=app.querySelector('[data-training-sync-message]');
+    if (!trainingUploads.enabled) message.textContent='Uploads are disabled in this release.';
+    else if (!localStorage.getItem('form-notification-token')) message.textContent='No paired device token was found.';
+    else if (!navigator.onLine) message.textContent='Connect to the internet to sync.';
+    else {
+      message.textContent='Checking pending workouts…';
+      await uploader.flush(true);
+      if (message.isConnected) message.textContent='Sync check finished.';
+      updateSyncLabels();
+    }
+    return;
+  }
   if (data.action === 'export') exportHistory();
+  if (data.action === 'load-recipes') { captureMeals(selected); save(); render(); return; }
   if (data.action === 'suggest-reminders' || data.action === 'original-reminders') {
     if (data.action === 'suggest-reminders') db.reminders = useSuggestedReminders(settings(),db.mealTimes);
     else settings().simplified = false;
@@ -741,6 +960,16 @@ document.addEventListener('click', async event => {
 app.addEventListener('input', event => {
   const input = event.target;
   const data = input.dataset;
+  if (data.historySearch !== undefined) { historyQuery=input.value; refreshHistoryResults(); return; }
+  if (data.recoveryNote !== undefined) {
+    (editDay(selected).recovery ||= {}).discomfort=input.value;
+    save(); return;
+  }
+  if (data.routineMealNote !== undefined) {
+    const meals=editDay(selected).routineMeals ||= [{},{},{}];
+    if (meals[Number(data.routineMealNote)]) meals[Number(data.routineMealNote)].note=input.value;
+    save(); return;
+  }
   if (Object.hasOwn(supplements,data.dose) && !day(selected).supplements?.[data.dose]?.done) {
     const entry = editDay(selected);
     const drafts = entry.supplementDraft ||= {};
@@ -756,10 +985,13 @@ app.addEventListener('input', event => {
     return;
   }
   if (workout && data.activityDuration !== undefined) {
-    const block = workout.blocks[Number(data.block)];
-    const value = measuredNumber(input.value,86400);
-    block.activity.durationSeconds = Number.isInteger(value) ? value : null;
-    saveWorkout(workout,false);
+    const fields=input.closest('[data-duration-fields]');
+    const block=workout.blocks[Number(fields.dataset.block)];
+    const value=readActivityDuration(fields,block.activity);
+    if (value!==undefined) {
+      block.activity.durationSeconds=value;
+      saveWorkout(workout,false);
+    }
     return;
   }
   if (data.setValue && workout) {
@@ -769,7 +1001,7 @@ app.addEventListener('input', event => {
     const value = measuredNumber(input.value,maximum,key === 'reps' ? 1 : 0);
     row[key] = key !== 'load' && !Number.isInteger(value) ? null : value;
     delete row.suggestion;
-    input.closest('.workout-set').querySelector('[data-set-suggestion]')?.remove();
+    (input.closest('[data-round-exercise]') ?? input.closest('.workout-set'))?.querySelector('[data-set-suggestion]')?.remove();
     saveWorkout(workout,false);
     return;
   }
@@ -867,8 +1099,10 @@ app.addEventListener('submit', event => {
       values.name = exercise.name;
       values.exerciseId = exercise.id;
     }
+    if (workout.sessionId) pinRoundSlots(workout);
     const next = changeExercise(workout,index,values,strengthHistory(db.days,selected));
-    if (next !== index) document.getElementById('exercise-' + index).open = false;
+    const detail=document.getElementById('exercise-'+index) ?? document.getElementById('round-options-'+index);
+    if (detail) detail.open=false;
     saveWorkout(workout); openExercise(next);
   }
   if (data.libraryForm !== undefined) {
@@ -878,8 +1112,10 @@ app.addEventListener('submit', event => {
     const id = new FormData(form).get('exerciseId');
     const option = feed.library().find(item => item.id === id && item.active && !item.timed);
     if (!workout?.blocks[index] || !option) return;
+    if (workout.sessionId) pinRoundSlots(workout);
     const next = substituteTrainingExercise(workout,index,option,strengthHistory(db.days,selected));
-    if (next !== index) document.getElementById('exercise-' + index).open = false;
+    const detail=document.getElementById('exercise-'+index) ?? document.getElementById('round-options-'+index);
+    if (detail) detail.open=false;
     saveWorkout(workout); openExercise(next);
   }
 });
@@ -888,6 +1124,33 @@ app.addEventListener('change', async event => {
   const input = event.target;
   const data = input.dataset;
   const value = input.value;
+  if (data.theme !== undefined) { db.preferences.theme=value==='light' ? 'light' : 'dark'; save(); render(); return; }
+  if (data.nutritionPreference !== undefined) { db.preferences.nutrition=input.checked; save(); return; }
+  if (data.compositionTrend !== undefined) { compositionMetric=value; render(); return; }
+  if (data.recovery==='energy' || data.recovery==='soreness') {
+    const recovery=editDay(selected).recovery ||= {};
+    if (value==='') delete recovery[data.recovery];
+    else recovery[data.recovery]=Number(value);
+    save(); return;
+  }
+  if (data.routineMeal !== undefined) {
+    const meals=editDay(selected).routineMeals ||= [{},{},{}];
+    const meal=meals[Number(data.routineMeal)];
+    if (meal) {
+      meal.done=input.checked;
+      if (meal.done) meal.completedAt=Date.now();
+      else delete meal.completedAt;
+      save();
+    }
+    return;
+  }
+  if (data.proteinShake !== undefined) {
+    const entry=editDay(selected);
+    entry.proteinShake={done:input.checked,...(input.checked ? {completedAt:Date.now()} : {})};
+    syncChange();
+    return;
+  }
+  if (data.canarySelect !== undefined) { void canary.select(value); return; }
   if (data.inbodyFile !== undefined) {
     const file = input.files[0];
     if (!file) return;
@@ -904,7 +1167,7 @@ app.addEventListener('change', async event => {
       if (request !== inBodyRead) return;
       inBodyMessage = error.message || 'Could not read the CSV.';
     }
-    if (view === 'history') render();
+    if (view === 'progress') render();
     return;
   }
   if (data.inbodyDay !== undefined && isWeekday(Number(value))) {
@@ -917,7 +1180,11 @@ app.addEventListener('change', async event => {
     else { db.hydrationTarget = amount; save(); }
     return;
   }
-  if (data.strengthSelect !== undefined) { strengthSelection = value; render(); return; }
+  if (data.strengthSelect !== undefined) {
+    if (view==='history') { historySelection=value; refreshHistoryResults(); app.querySelector('[data-strength-select]')?.focus(); }
+    else { strengthSelection=value; render(); }
+    return;
+  }
   if (data.bodyRange !== undefined) { bodyRange = value; render(); return; }
   if (data.bodyUnit !== undefined && units.includes(value)) {
     const field = input.form?.querySelector('[data-weigh]');
@@ -943,6 +1210,7 @@ app.addEventListener('change', async event => {
   if (data.setDone !== undefined && workout) {
     const block = workout.blocks[Number(data.block)];
     const row = block.rows[Number(data.row)];
+    const current=workout.sessionId && !workout.result ? workoutRound(workout) : null;
     row.done = input.checked;
     if (input.checked && !isPerformed(row,block.exercise.mode)) {
       row.done = false;
@@ -955,7 +1223,9 @@ app.addEventListener('change', async event => {
     if (workout.sessionId) {
       if (row.done) row.completedAt ||= Date.now();
       else delete row.completedAt;
-      if (!workout.result) restAfterSet(workout,block,row,Date.now());
+      if (row.done && current && roundEntries(current.group,current.round).some(item=>item.row===row)) {
+        beginRoundRest(workout,current,Date.now());
+      }
     }
     saveWorkout(workout); return;
   }
@@ -965,7 +1235,13 @@ app.addEventListener('change', async event => {
     if (row.done && !isPerformed(row,block.exercise.mode)) row.done = false;
     saveWorkout(workout,false);
     const checkbox = input.closest('.workout-set').querySelector('[data-set-done]');
-    checkbox.checked = row.done;
+    if (checkbox) checkbox.checked = row.done;
+    const log = input.closest('.workout-set').querySelector('[data-round-action="log"]');
+    if (log) {
+      log.classList.toggle('logged',row.done);
+      log.setAttribute('aria-pressed',Boolean(row.done));
+      log.setAttribute('aria-label',completionLabel(block.exercise,row));
+    }
     return;
   }
   if (workout && (data.exerciseComfort !== undefined || data.exerciseSkipped !== undefined)) {
@@ -1092,6 +1368,7 @@ function resume() {
   }
   void push.synchronize();
   refreshTraining();
+  void uploader.flush();
   updateTrainingClocks();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
@@ -1102,6 +1379,7 @@ window.addEventListener('popstate', () => activityLink());
 window.addEventListener('storage', event => {
   if (event.key === storageKey) { load(); render(); }
   if (event.key === 'form-notification-token') refreshTraining();
+  if (event.key?.startsWith('form-training-sync-v1:')) updateSyncLabels();
 });
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1118,11 +1396,41 @@ setInterval(() => {
   else refreshTraining();
 }, 60000);
 function updateTrainingClocks() {
-  if (document.hidden || view !== 'training') return;
+  if (document.hidden) return;
+  const now=Date.now();
+  const active=activeSession();
+  const latest=active?.[1].workout;
+  const dock=document.querySelector('[data-dock-rest]');
+  if (dock) {
+    const remaining=Math.max(0,Math.ceil((latest?.restUntil-now)/1000)) || 0;
+    dock.hidden=!remaining;
+    if (remaining) dock.textContent=clockLabel(remaining);
+  }
+  if (latest?.roundRest && latest.restUntil<=now && (view!=='training' || active[0]!==selected)) {
+    advanceWorkoutRound(latest);
+    save();
+  }
+  if (view!=='training') return;
   const workout = day(selected).workout;
   if (!workout) return;
-  const rest = app.querySelector('[data-rest-clock]');
-  if (rest) rest.textContent = clockLabel(Math.max(0,Math.ceil((workout.restUntil-Date.now())/1000)));
+  const clock=app.querySelector('[data-workout-clock]');
+  if (clock) clock.textContent=clockLabel(Math.max(0,Math.floor((now-(workout.startedAt ?? now))/1000)));
+  if (workout.roundRest && workout.restUntil<=now) {
+    advanceWorkoutRound(workout);
+    save();
+    if (trainingPanel==='round') {
+      render();
+      window.scrollTo(0,0);
+      focusPendingExercise(workout);
+      return;
+    }
+    const clock=app.querySelector('.rest-inline');
+    if (clock) clock.hidden=true;
+  }
+  const seconds=Math.max(0,Math.ceil((workout.restUntil-now)/1000)) || 0;
+  for (const rest of app.querySelectorAll('[data-rest-clock]')) rest.textContent=clockLabel(seconds);
+  const bar=app.querySelector('[data-rest-progress]');
+  if (bar) bar.value=seconds;
   for (const elapsed of app.querySelectorAll('[data-activity-clock]')) {
     const index = Number(elapsed.closest('details').id.slice('exercise-'.length));
     elapsed.textContent = clockLabel(Math.max(0,Math.floor((Date.now()-workout.blocks[index].activity.startedAt)/1000)));

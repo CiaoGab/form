@@ -91,6 +91,25 @@ export function strengthHistory(days, before) {
   return groups;
 }
 
+export function hasLocalWorkout(session,localSessions) {
+  const id=session.sessionId;
+  return Boolean(id && localSessions.has(id)) ||
+    ((!id || /^legacy[-_:]/i.test(id)) && localSessions.has(session.date?.slice(0,10)));
+}
+
+export function mergeStrengthHistory(local,remote,exercise,localSessions) {
+  const seen = new Set();
+  const synced = [];
+  for (const entry of remote) {
+    const identity = entry.sessionId || entry.date;
+    if (seen.has(identity) || hasLocalWorkout(entry,localSessions)) continue;
+    seen.add(identity);
+    const rows = entry.sets.filter(set=>set.mode===exercise.mode);
+    if (rows.length) synced.push({date:entry.date,exercise,rows,warmups:[],blocks:[],remote:true});
+  }
+  return [...local,...synced].sort((a,b)=>a.date.localeCompare(b.date));
+}
+
 function newRow(kind, suggestion) {
   return {kind, load:suggestion?.load ?? null, reps:suggestion?.reps ?? null, rir:null, done:false};
 }

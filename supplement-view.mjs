@@ -6,14 +6,14 @@ export function supplementStatus(activity, entry) {
   return pending.length ? `<small class="supplement-status">Supplements · ${pending.map(([,def]) => def.short).join(', ')} pending</small>` : '';
 }
 
-export function supplementDetails(activity, entry) {
+export function supplementDetails(activity, entry, compact=false) {
   const records = entry.supplements ?? {};
   const rows = Object.entries(supplements).filter(([key, def]) => def.activity === activity
     && (supplementTarget(entry,key) > 0 || records[key]?.done));
   if (!rows.length) return '';
-  const confirm = activity === 'smoothie' && pendingSmoothieSupplements(entry).length > 0;
-  return `<section class="supplement-panel" aria-labelledby="supplements-${activity}">
-    <h3 id="supplements-${activity}">Supplements</h3>
+  const confirm = !compact && activity === 'smoothie' && pendingSmoothieSupplements(entry).length > 0;
+  return `<section class="supplement-panel${compact ? ' supplement-compact' : ''}" aria-labelledby="supplements-${activity}">
+    <h3 id="supplements-${activity}" ${compact ? 'class="sr-only"' : ''}>Supplements</h3>
     ${rows.map(([key, def]) => {
       const record = records[key];
       const target = supplementTarget(entry,key);
@@ -22,12 +22,12 @@ export function supplementDetails(activity, entry) {
       const planned = target === undefined ? '' : ` · ${+target.toFixed(2)} ${def.unit}${key === 'whey' ? ` (${+(target * 31).toFixed(2)} g)` : ''}`;
       return `<section class="supplement-row">
         <label class="supplement-check"><input type="checkbox" data-supplement="${key}" ${record?.done ? 'checked' : ''}>
-          <span><strong>${esc(record?.name ?? def.name)}</strong><small>${def.optional ? 'Optional' : 'Daily'}${planned} · ${record?.done ? 'Taken' : 'Pending'}${key === 'pre' && !target ? ' · Outside current plan' : ''}</small></span>
+          <span><strong>${esc(record?.name ?? def.name)}</strong>${compact ? '' : `<small>${def.optional ? 'Optional' : 'Daily'}${planned} · ${record?.done ? 'Taken' : 'Pending'}${key === 'pre' && !target ? ' · Outside current plan' : ''}</small>`}</span>
         </label>
-        <p><small>${esc(def.detail)}</small></p>
-        ${key === 'creatine' && record?.done ? `<small>${+creatineTotal.toFixed(2)} g total with recorded pre-workout.</small>` : ''}
-        ${key === 'pre' && record?.done ? `<small>${record.caffeineMg} mg caffeine recorded from pre-workout.</small>` : ''}
-        <label class="field"><span>Amount taken (${def.unit})</span><input aria-label="${def.short} amount taken (${def.unit})" type="number" min="0" max="${def.max}"
+        ${compact ? '' : `<p><small>${esc(def.detail)}</small></p>`}
+        ${!compact && key === 'creatine' && record?.done ? `<small>${+creatineTotal.toFixed(2)} g total with recorded pre-workout.</small>` : ''}
+        ${!compact && key === 'pre' && record?.done ? `<small>${record.caffeineMg} mg caffeine recorded from pre-workout.</small>` : ''}
+        <label class="field"><span>${compact ? def.unit : 'Amount taken ('+def.unit+')'}</span><input aria-label="${def.short} amount taken (${def.unit})" type="number" min="0" max="${def.max}"
           step="${def.step}" inputmode="${def.step === 1 ? 'numeric' : 'decimal'}" data-dose="${key}" value="${esc(amount)}"></label>
       </section>`;
     }).join('')}

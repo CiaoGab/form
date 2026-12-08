@@ -77,7 +77,7 @@ export function readComposition(form, unit, existing) {
     device:data.get('device').trim() || null, note:data.get('note').trim(), provisional:data.has('provisional'), values};
 }
 
-export function compositionSection(body, today, id, preview, message) {
+export function compositionSection(body, today, id, preview, message, showTrends=true) {
   const {composition, unit} = body;
   const history = compositionHistory(composition);
   const latest = history.at(-1);
@@ -114,7 +114,7 @@ export function compositionSection(body, today, id, preview, message) {
       ${recordMetrics(latest.record,unit,latest.id === baseline ? null : composition[baseline],history.at(-2)?.record)}
       ${latest.record.note ? `<p class="record-note">${esc(latest.record.note)}</p>` : ''}
     </section>
-    <details id="composition-trends"><summary>Trend charts</summary>${chartKeys.map(trend).join('')}</details>
+    ${showTrends ? `<details id="composition-trends"><summary>Trend charts</summary>${chartKeys.map(trend).join('')}</details>` : ''}
     ${history.length > 1 ? `<details id="composition-records"><summary>Earlier measurements</summary>
       ${history.slice(0,-1).map((entry,index) => `<details><summary><span><strong>${recordTime(entry)}</strong><small>${esc(entry.record.device ?? '')}${entry.id === baseline ? ' · Baseline' : ''}${entry.record.provisional ? ' · Provisional' : ''}</small></span></summary>
         ${recordMetrics(entry.record,unit,entry.id === baseline ? null : composition[baseline],history[index - 1]?.record)}

@@ -45,6 +45,22 @@ export function readLibrary(response) {
   return library;
 }
 
+export function readExerciseHistory(response) {
+  const data=response.data ?? response;
+  const entries=[data,data?.sessions,data?.history].find(Array.isArray) ??
+    (Object.hasOwn(data ?? {},'previousPerformance') ? (data.previousPerformance ? [data.previousPerformance] : []) : null);
+  if (!entries) throw new Error('Invalid exercise history');
+  return entries.flatMap(entry=>{
+    const date=dateValue(entry?.date);
+    if (!date || !Array.isArray(entry.sets)) return [];
+    const sets=entry.sets.filter(row=>row && Number.isInteger(row.reps) && row.reps>0 &&
+      ['lb','kg'].includes(row.unit) && ['total','dumbbell','bodyweight','assisted','side'].includes(row.mode) &&
+      (row.mode==='bodyweight' || Number.isFinite(row.load) && row.load>=0))
+      .map(({load,reps,rir,unit,mode})=>({load:load ?? null,reps,rir:Number.isFinite(rir)?rir:null,unit,mode}));
+    return sets.length ? [{sessionId:string(entry.sessionId),date,sets}] : [];
+  });
+}
+
 export function readAssignedPlan(response, date) {
   const {ok, workout} = normalizeWorkout(response);
   const data = response.data ?? response;
@@ -81,6 +97,8 @@ export function trainingFeed({storage, getToken, onChange, fetchTraining = reque
   const pending = new Map();
   const live = new Set();
   const attempted = new Set();
+  const historyCache = new Map();
+  const historyTasks = new Map();
 
   async function changeScope(token) {
     scope = undefined;
@@ -88,6 +106,8 @@ export function trainingFeed({storage, getToken, onChange, fetchTraining = reque
     pending.clear();
     live.clear();
     attempted.clear();
+    historyCache.clear();
+    historyTasks.clear();
     onChange();
     if (!token) return;
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
@@ -162,6 +182,32 @@ export function trainingFeed({storage, getToken, onChange, fetchTraining = reque
     return {known,plan:null,source:known ? 'cached' : 'local',loading:!known && !attempted.has(date) && pending.has('workout:'+date)};
   }
 
-  return {refresh,current, schedule:() => credential === getToken() ? data.schedule : [],
+  async function refreshHistory(exerciseId) {
+    const token=getToken();
+    if (!token) return false;
+    if (token!==credential) {
+      credential=token;
+      ready=changeScope(token);
+    }
+    await ready;
+    if (token!==getToken() || !scope || Date.now()-(historyCache.get(exerciseId)?.at ?? 0)<60000) return false;
+    if (historyTasks.has(exerciseId)) return false;
+    const task=Promise.resolve().then(async()=>{
+      try {
+        const history=readExerciseHistory(await fetchTraining('history',token,{exerciseId}));
+        if (getToken()!==token) return false;
+        historyCache.set(exerciseId,{history,at:Date.now()});
+        return true;
+      } catch {
+        if (getToken()===token) historyCache.set(exerciseId,{history:historyCache.get(exerciseId)?.history ?? [],at:Date.now()});
+        return false;
+      } finally { if (historyTasks.get(exerciseId)===task) historyTasks.delete(exerciseId); }
+    });
+    historyTasks.set(exerciseId,task);
+    return task;
+  }
+
+  return {refresh,current,refreshHistory, history:id=>credential===getToken() ? historyCache.get(id)?.history ?? [] : [],
+    schedule:() => credential === getToken() ? data.schedule : [],
     library:() => credential === getToken() ? data.library : []};
 }
